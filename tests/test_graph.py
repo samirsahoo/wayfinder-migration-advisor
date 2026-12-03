@@ -171,3 +171,97 @@ def test_a_high_risk_profile_does_not_escalate(run_graph, make_profile):
     final_state = run_graph(profile, APPROVE)
     assert any(r.severity.value == "high" for r in final_state["risk"].risks)
     assert final_state["escalated"] is False
+
+
+# --- checkpointer allow-list ----------------------------------------------
+
+
+def test_every_model_is_in_the_checkpoint_allow_list():
+    """graph.py's own comment claims that a model added to models.py and
+    forgotten in the allow-list "fails loudly in tests rather than silently
+    warning at runtime". This is that test; until now the claim was unbacked.
+
+    A missing type makes the checkpointer hand back a plain dict after the
+    governance interrupt instead of the Pydantic model, so the failure shows up
+    as an AttributeError in whatever reads the resumed state -- far from its
+    cause.
+    """
+    import enum
+    import inspect
+
+    from pydantic import BaseModel
+
+    from wayfinder import models
+    from wayfinder.graph import _ALLOWED_MODELS
+
+    declared = {
+        obj
+        for _, obj in inspect.getmembers(models, inspect.isclass)
+        if obj.__module__ == models.__name__ and issubclass(obj, (BaseModel, enum.Enum))
+    }
+    missing = declared - set(_ALLOWED_MODELS)
+    assert not missing, (
+        "these models are declared in models.py but missing from "
+        f"graph.py's _ALLOWED_MODELS: {sorted(m.__name__ for m in missing)}"
+    )
+
+
+def test_the_allow_list_has_no_entries_that_are_not_models():
+    """A stale entry pointing at a deleted model would keep the list looking
+    complete while covering nothing."""
+    import enum
+    import inspect
+
+    from pydantic import BaseModel
+
+    from wayfinder import models
+    from wayfinder.graph import _ALLOWED_MODELS
+
+    declared = {
+        obj
+        for _, obj in inspect.getmembers(models, inspect.isclass)
+        if obj.__module__ == models.__name__ and issubclass(obj, (BaseModel, enum.Enum))
+    }
+    assert not set(_ALLOWED_MODELS) - declared
+
+
+EXAMPLE_PROFILES = sorted((Path(__file__).parent.parent / "examples").glob("*.yaml"))
+
+
+@pytest.mark.parametrize("path", EXAMPLE_PROFILES, ids=lambda p: p.name)
+def test_interrupt_resume_round_trip_preserves_model_types(path, narrator):
+    """The only real exercise of the checkpointer's serialization path.
+
+    Asserts isinstance rather than key presence: a type missing from the
+    allow-list can come back as a plain dict with a warning, and a key check
+    would pass either way.
+    """
+    import uuid
+
+    from wayfinder.graph import Command, build_graph
+    from wayfinder.models import (
+        AdvisoryReport,
+        ArchitectureRecommendation,
+        CostRoiFinding,
+        DiscoveryFinding,
+        GovernanceDecision,
+        MigrationPhase,
+        RiskComplianceFinding,
+    )
+
+    profile = SystemProfile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    app = build_graph(narrator=narrator)
+    config = {"configurable": {"thread_id": str(uuid.uuid4())}}
+
+    app.invoke({"profile": profile, "escalated": False}, config=config)
+    s = app.invoke(Command(resume=APPROVE), config=config)
+
+    assert isinstance(s["profile"], SystemProfile)
+    assert isinstance(s["discovery"], DiscoveryFinding)
+    assert isinstance(s["architecture"], ArchitectureRecommendation)
+    assert isinstance(s["risk"], RiskComplianceFinding)
+    assert isinstance(s["cost"], CostRoiFinding)
+    assert isinstance(s["report"], AdvisoryReport)
+    assert isinstance(s["report"].governance, GovernanceDecision)
+    assert isinstance(s["report"].phases[0], MigrationPhase)
+    assert s["report"].phases, "a resumed report with no phases means the state was lost"

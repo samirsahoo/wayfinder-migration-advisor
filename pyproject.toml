@@ -30,3 +30,7 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+# A type missing from graph.py's checkpointer allow-list surfaces as a warning,
+# not an error, so an unraised warning would hide it. langsmith's own
+# DeprecationWarnings are not ours and are left alone.
+filterwarnings = ["error::UserWarning"]
