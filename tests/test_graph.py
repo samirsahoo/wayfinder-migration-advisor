@@ -45,11 +45,17 @@ def test_pci_dss_profile_surfaces_a_critical_risk_and_escalates(run_graph, make_
     assert any(r.severity.value == "critical" for r in final_state["report"].top_risks)
 
 
-def test_low_risk_profile_does_not_escalate(run_graph, make_profile):
+def test_low_risk_profile_does_not_escalate(run_graph):
     """A profile with no CRITICAL regulation must take the direct
     `risk -> cost` edge, not the escalation detour. Without this the
-    conditional edge could be unconditionally true and nothing would notice."""
-    profile = make_profile(constraints=Constraints(regulatory=["SOX"]))
+    conditional edge could be unconditionally true and nothing would notice.
+
+    Loads a real example file rather than building one inline. The deleted
+    original built one inline, which is exactly why nobody noticed that every
+    SHIPPED example escalates -- both declare PCI DSS.
+    """
+    path = Path(__file__).parent.parent / "examples" / "internal_reporting_tool.yaml"
+    profile = SystemProfile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
     final_state = run_graph(profile, APPROVE)
 
     assert final_state["escalated"] is False
