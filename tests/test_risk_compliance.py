@@ -77,28 +77,102 @@ def test_the_description_names_the_regulation_it_came_from(make_profile, narrato
     assert risks[0].description.startswith("[GDPR]")
 
 
-# --- the silent-miss bug Task 7 fixes -------------------------------------
+# --- normalization (was: the silent-miss bug) -----------------------------
 
 
-@pytest.mark.parametrize("spelling", ["PCI-DSS", "pci_dss", "PCI  DSS", "PCIDSS", "pci"])
-def test_alternative_pci_spellings_currently_find_nothing(make_profile, narrator, spelling):
-    """Characterizes CURRENT behaviour, which is the most dangerous bug in the
-    tool: lookup is exact-match on `.lower()`, so a hyphen or underscore makes a
-    CRITICAL regulation vanish with no warning and the report says the system
-    has no compliance risk.
-
-    Task 7 normalizes the lookup; when it lands, these spellings must all
-    resolve and this test is replaced by the positive one.
-    """
+@pytest.mark.parametrize(
+    "spelling",
+    ["PCI DSS", "PCI-DSS", "pci_dss", "PCI  DSS", "pci dss", "PCIDSS", "pci", "  PCI-DSS  "],
+)
+def test_every_pci_spelling_resolves_to_the_same_critical_risk(make_profile, narrator, spelling):
+    """Lookup used to be exact-match on `.lower()`, so a hyphen or underscore
+    made a CRITICAL regulation vanish with no warning and the report said the
+    system carried no compliance risk. That was the most dangerous failure mode
+    in the tool."""
     risks = _risks(make_profile, narrator, regulatory=[spelling])
-    assert [r for r in risks if r.id.startswith("REG-")] == []
+    reg = [r for r in risks if r.id.startswith("REG-")]
+    assert len(reg) == 1, spelling
+    assert reg[0].severity.value == "critical"
 
 
-def test_an_unrecognized_regulation_is_currently_silent(make_profile, narrator):
-    """Also current behaviour: nothing tells the reader their declared regime
-    was not understood. Task 7 adds an unscoped-exposure risk."""
+@pytest.mark.parametrize(
+    "spelling,expected_fragment",
+    [
+        ("mifid2", "trade reporting"),
+        ("MiFID 2", "trade reporting"),
+        ("mifid-ii", "trade reporting"),
+        ("Sarbanes Oxley", "audit trail"),
+        ("sarbanes-oxley", "audit trail"),
+        ("GDPR (EU)", "residency"),
+        ("gdpr_eu", "residency"),
+    ],
+)
+def test_common_alternative_names_resolve(make_profile, narrator, spelling, expected_fragment):
+    risks = _risks(make_profile, narrator, regulatory=[spelling])
+    reg = [r for r in risks if r.id.startswith("REG-")]
+    assert reg, spelling
+    assert expected_fragment in reg[0].description
+
+
+@pytest.mark.parametrize(
+    "regulation",
+    ["DORA", "PSD2", "NIS2", "Basel III", "SOC 2", "HIPAA", "EU AI Act", "RBI"],
+)
+def test_the_expanded_knowledge_base_covers_each_new_regime(make_profile, narrator, regulation):
+    risks = _risks(make_profile, narrator, regulatory=[regulation])
+    reg = [r for r in risks if r.id.startswith("REG-")]
+    assert reg, regulation
+    assert reg[0].description.startswith(f"[{regulation}]")
+    assert reg[0].mitigation.strip()
+
+
+def test_an_unrecognized_regulation_is_reported_not_ignored(make_profile, narrator):
+    """Silence here is the dangerous case: a reader cannot tell "no risk" from
+    "your regime was not understood"."""
     risks = _risks(make_profile, narrator, regulatory=["Totally Made Up Act"])
-    assert risks == []
+    assert len(risks) == 1
+    assert risks[0].id.startswith("OPS-")
+    assert "Totally Made Up Act" in risks[0].description
+    assert "not recognised" in risks[0].description
+    assert risks[0].severity.value == "medium"
+
+
+def test_a_recognized_regime_alongside_an_unrecognized_one_reports_both(make_profile, narrator):
+    risks = _risks(make_profile, narrator, regulatory=["PCI DSS", "Imaginary Act"])
+    assert any(r.severity.value == "critical" for r in risks)
+    assert any("Imaginary Act" in r.description for r in risks)
+
+
+def test_the_original_four_regimes_keep_their_severities(make_profile, narrator):
+    """The expansion must not perturb what was already documented."""
+    expected = {"GDPR": "high", "PCI DSS": "critical", "MiFID II": "high", "SOX": "medium"}
+    for regulation, severity in expected.items():
+        risks = _risks(make_profile, narrator, regulatory=[regulation])
+        reg = [r for r in risks if r.id.startswith("REG-")]
+        assert reg[0].severity.value == severity, regulation
+
+
+def test_duplicate_regulation_names_are_not_double_counted(make_profile, narrator):
+    """A profile listing the same regime twice, or under two spellings, must
+    not inflate the risk register -- which would also inflate the cost tier."""
+    risks = _risks(make_profile, narrator, regulatory=["PCI DSS", "PCI-DSS", "pci_dss"])
+    reg = [r for r in risks if r.id.startswith("REG-")]
+    assert len(reg) == 1
+
+
+def test_normalisation_collapses_punctuation_and_case():
+    from wayfinder.agents.risk_compliance import _normalise_regulation
+
+    for raw in ["PCI DSS", "pci-dss", "PCI_DSS", "  PCI   DSS  ", "Pci.Dss"]:
+        assert _normalise_regulation(raw) == "pci dss", raw
+
+
+def test_an_empty_or_whitespace_regulation_name_is_ignored_quietly(make_profile, narrator):
+    """A trailing blank list entry in YAML is a typo, not a declared regime."""
+    risks = _risks(make_profile, narrator, regulatory=["PCI DSS", "", "   "])
+    reg = [r for r in risks if r.id.startswith("REG-")]
+    assert len(reg) == 1
+    assert not any("not recognised" in r.description for r in risks)
 
 
 # --- operational risks ----------------------------------------------------
@@ -144,9 +218,22 @@ def test_has_critical_reflects_the_register(make_profile, narrator):
     assert not sox.has_critical
 
 
-def test_summary_is_produced_even_with_no_risks(make_profile, narrator):
+def test_summary_is_produced_even_with_a_single_risk(make_profile, narrator):
     finding = risk_compliance.run(
         make_profile(constraints=Constraints(regulatory=["Unknown Act"])), narrator
     )
-    assert finding.risks == []
+    assert len(finding.risks) == 1
     assert finding.summary.strip()
+
+
+def test_a_profile_declaring_only_blank_regimes_is_still_flagged_unscoped(
+    make_profile, narrator
+):
+    """`regulatory: ['', '  ']` has declared nothing. Testing the raw list for
+    emptiness would let it escape the unscoped-exposure warning on a
+    technicality, which is the same silent-miss failure in a new disguise."""
+    finding = risk_compliance.run(
+        make_profile(constraints=Constraints(regulatory=["", "   "])), narrator
+    )
+    assert len(finding.risks) == 1
+    assert "unscoped" in finding.risks[0].description
