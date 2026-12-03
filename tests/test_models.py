@@ -78,15 +78,57 @@ def test_profile_requires_a_name():
         SystemProfile()
 
 
-def test_scale_currently_accepts_negative_values():
-    """Characterizes CURRENT behaviour, which is wrong.
+def test_the_negative_scale_bound_is_now_enforced():
+    """This test replaces a characterization test that asserted the opposite.
 
-    `Scale` has no lower bound, so a negative peak TPS validates and flows into
-    the discovery threshold comparison and the data-volume class. This is
-    Review Focus item 4; Task 8 makes the data-migration agent handle it without
-    raising. Tightening `Scale` itself would move a documented number, so it is
-    deliberately out of Stage A. If this test ever fails, the bound was added --
-    update it rather than reverting the bound.
+    That test pinned `Scale(daily_transactions=-5, peak_tps=-1, users=-100)` as
+    accepted, and deferred the fix on the stated grounds that "tightening
+    `Scale` itself would move a documented number". That reason was false -- no
+    example profile carries a negative or zero scale value, so the bound moves
+    nothing. The review caught the bad reasoning; the bound is now in place and
+    `test_every_example_profile_still_validates` proves the goldens are safe.
     """
-    s = Scale(daily_transactions=-5, peak_tps=-1, users=-100)
-    assert (s.daily_transactions, s.peak_tps, s.users) == (-5, -1, -100)
+    with pytest.raises(ValidationError):
+        Scale(daily_transactions=-5, peak_tps=-1, users=-100)
+
+
+# --- Review Focus item 4: zero and negative scale -------------------------
+#
+# The earlier characterization test deferred this on the grounds that
+# "tightening Scale itself would move a documented number". That reason was
+# false: no example profile has a negative or zero scale value, so bounding the
+# fields moves nothing. Recorded as a ruling and fixed.
+
+
+@pytest.mark.parametrize("field", ["daily_transactions", "peak_tps", "users"])
+def test_a_negative_scale_value_is_refused(field):
+    """A sign typo on `peak_tps: 1800` silently produced a DIFFERENT roadmap:
+    -1800 fails every `> 500` comparison, so the load-test dependency risk and
+    the read-replica service both vanish, readiness goes UP, the service split
+    shrinks and the cost tier can fall. Nothing was printed."""
+    with pytest.raises(ValidationError):
+        Scale(**{field: -1})
+
+
+def test_a_wildly_negative_transaction_count_is_refused():
+    """It classified as data volume class S, the smallest."""
+    with pytest.raises(ValidationError):
+        Scale(daily_transactions=-999_999_999)
+
+
+@pytest.mark.parametrize("field", ["daily_transactions", "peak_tps", "users"])
+def test_zero_is_accepted_as_a_genuine_value(field):
+    """Zero is meaningful -- a system with no recorded traffic yet -- so it is
+    bounded at `ge=0`, not `gt=0`."""
+    assert getattr(Scale(**{field: 0}), field) == 0
+
+
+def test_every_example_profile_still_validates():
+    """The bound is only safe if no shipped profile relies on a negative."""
+    import yaml
+    from pathlib import Path
+
+    from wayfinder.models import SystemProfile
+
+    for path in sorted((Path(__file__).parent.parent / "examples").glob("*.yaml")):
+        SystemProfile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))

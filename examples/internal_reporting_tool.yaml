@@ -1,0 +1,43 @@
+# Example SystemProfile: a modern, low-risk internal analytics service.
+# This is illustrative -- not a description of any real system or employer.
+#
+# Its role in the example set is to be the NON-ESCALATING case: it declares SOX
+# only, which the knowledge base rates MEDIUM, so the graph takes the direct
+# `risk -> cost` edge instead of the escalation detour. Without a profile like
+# this, every shipped example carried a CRITICAL risk (both declare PCI DSS) and
+# the escalation routing could have been unconditionally true with nothing
+# noticing.
+#
+# Deliberately NOT named for a commodity capability such as "Internal Reporting
+# Tool": component names are derived from the system name, so that name would
+# make every one of its own components -- including its API gateway -- match the
+# commodity keyword and classify as `repurchase`.
+
+name: "Colleague Insights Service"
+description: >
+  A Go service that aggregates internal operational metrics for team-level
+  dashboards. Already containerized, deployed continuously, with no customer
+  or payment data in scope.
+industry: "internal_platform"
+
+current_stack:
+  languages: ["Go"]
+  frameworks: ["Gin"]
+  database: "PostgreSQL 16"
+  deployment: "cloud_kubernetes"
+  integration: ["REST"]
+
+scale:
+  daily_transactions: 25000
+  peak_tps: 40
+  users: 1200
+
+constraints:
+  data_residency: "EU"
+  regulatory: ["SOX"]
+  uptime_sla: "99.0%"
+  change_window: "any time, continuous deployment"
+
+business_drivers:
+  - "reduce time-to-market for new dashboards from weeks to days"
+  - "remove the manual data refresh toil from the platform team"

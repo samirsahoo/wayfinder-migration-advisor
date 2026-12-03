@@ -233,3 +233,202 @@ def test_the_report_is_a_single_string_with_no_none_leaking_in():
     out = _render(risks=[_risk("high")])
     assert isinstance(out, str)
     assert "None" not in out
+
+
+# --- per-component patterns in the report ---------------------------------
+
+
+def _bundle_with_components():
+    b = _bundle()
+    b["architecture"] = ArchitectureRecommendation(
+        target_cloud="AWS",
+        migration_pattern=MigrationPattern.REFACTOR,
+        candidate_services=[
+            "payments-core-api-gateway",
+            "payments-core-ftp-adapter",
+            "payments-core-reporting-service",
+        ],
+        component_patterns={
+            "payments-core-api-gateway": MigrationPattern.REFACTOR,
+            "payments-core-ftp-adapter": MigrationPattern.RETIRE,
+            "payments-core-reporting-service": MigrationPattern.REPURCHASE,
+        },
+        well_architected_notes={"Security": "Encrypt everything."},
+        summary="Architecture prose.",
+    )
+    return b
+
+
+def test_per_component_patterns_reach_the_report():
+    """A field that never reaches the artifact is still decorative, which is
+    the defect making RETIRE/REPURCHASE/RETAIN reachable was meant to fix."""
+    out = render_markdown(**_bundle_with_components())
+    assert "retire" in out
+    assert "repurchase" in out
+
+
+def test_each_component_is_listed_with_its_own_pattern():
+    out = render_markdown(**_bundle_with_components())
+    assert "`payments-core-ftp-adapter`" in out
+    for line in out.splitlines():
+        if "payments-core-ftp-adapter" in line and "retire" in line:
+            break
+    else:
+        raise AssertionError("the FTP adapter's RETIRE verdict is not on its own line")
+
+
+def test_component_patterns_render_as_values_not_enum_reprs():
+    out = render_markdown(**_bundle_with_components())
+    assert "MigrationPattern.RETIRE" not in out
+    assert "MigrationPattern." not in out
+
+
+def test_a_component_differing_from_the_headline_is_called_out():
+    """If every component matched the headline the section would be noise; the
+    value is in the ones that differ."""
+    out = render_markdown(**_bundle_with_components())
+    assert "differ from the headline" in out.lower() or "differs from the headline" in out.lower()
+
+
+def test_no_component_section_when_patterns_are_absent():
+    """Backward compatible: an ArchitectureRecommendation built without
+    component_patterns must still render."""
+    out = render_markdown(**_bundle())
+    assert isinstance(out, str) and out.strip()
+
+
+# --- the three new sections and the two conditional lines -----------------
+
+
+def _full_bundle(escalated=False, floored=False, drivers_unmet=False):
+    from wayfinder.models import (
+        BusinessValueFinding,
+        DataMigrationFinding,
+        DriverAssessment,
+        MigrationMechanism,
+        OperatingModelFinding,
+        VolumeClass,
+    )
+
+    b = _bundle()
+    b["report"].escalated = escalated
+    if floored:
+        b["discovery"] = DiscoveryFinding(
+            readiness_score=5,
+            raw_score=-14,
+            score_floored=True,
+            complexity_signals=["legacy language in use: COBOL"],
+            dependency_risks=[],
+            summary="Discovery prose.",
+        )
+    b["data_migration"] = DataMigrationFinding(
+        database_product="Oracle Database",
+        database_version="11g",
+        version_recognised=True,
+        end_of_support=True,
+        end_of_support_date="2020-12-31",
+        eol_verified_on="2026-12-03",
+        volume_class=VolumeClass.XL,
+        mechanism=MigrationMechanism.CDC_REPLICATION,
+        reversible=True,
+        summary="Data prose.",
+    )
+    b["business_value"] = BusinessValueFinding(
+        assessments=[
+            DriverAssessment(
+                driver="ship features faster",
+                category="time-to-market",
+                delivered=not drivers_unmet,
+                kpi="lead time from merge to production",
+                first_observable_phase="Stabilize & Decommission",
+            )
+        ],
+        unmet_drivers=["ship features faster"] if drivers_unmet else [],
+        unclassified_drivers=[],
+        summary="Value prose.",
+    )
+    b["operating_model"] = OperatingModelFinding(
+        squad_count=3,
+        topology=["stream-aligned", "platform", "enabling"],
+        skills_gap=["COBOL"],
+        on_call_model="follow-the-sun",
+        summary="Operating prose.",
+    )
+    return b
+
+
+def _render_full(**kwargs) -> str:
+    return render_markdown(**_full_bundle(**kwargs))
+
+
+@pytest.mark.parametrize(
+    "heading",
+    ["## 7. Data Migration", "## 8. Business Value", "## 9. Operating Model"],
+)
+def test_the_three_new_sections_render(heading):
+    assert heading in _render_full()
+
+
+def test_each_new_agents_prose_reaches_the_report():
+    out = _render_full()
+    for prose in ("Data prose.", "Value prose.", "Operating prose."):
+        assert prose in out
+
+
+def test_an_out_of_support_database_is_stated_with_its_date_and_verification():
+    """A hard-coded support date goes stale, so the report says when it was
+    checked rather than presenting it as timeless fact."""
+    out = _render_full()
+    assert "Oracle Database" in out
+    assert "2020-12-31" in out
+    assert "2026-12-03" in out
+
+
+def test_the_data_migration_enums_render_as_values():
+    out = _render_full()
+    assert "cdc_replication" in out
+    assert "VolumeClass." not in out
+    assert "MigrationMechanism." not in out
+
+
+def test_unmet_drivers_are_called_out_prominently():
+    """The sponsor's question is whether the roadmap delivers the business
+    case. An unmet driver that renders like any other line answers it badly."""
+    out = _render_full(drivers_unmet=True)
+    assert "ship features faster" in out
+    assert "not delivered" in out.lower()
+
+
+def test_a_fully_delivered_business_case_says_so():
+    out = _render_full(drivers_unmet=False)
+    assert "not delivered" not in out.lower().split("## 9.")[0].split("## 8.")[1]
+
+
+def test_the_operating_model_lists_topology_squads_and_on_call():
+    out = _render_full()
+    assert "stream-aligned" in out
+    assert "follow-the-sun" in out
+    assert "COBOL" in out
+
+
+# --- conditional lines ----------------------------------------------------
+
+
+def test_the_escalation_line_appears_only_when_escalated():
+    assert "escalat" in _render_full(escalated=True).lower()
+    out = _render_full(escalated=False)
+    governance_block = out.split("## 1.")[0]
+    assert "escalat" not in governance_block.lower()
+
+
+def test_the_floored_score_line_shows_the_raw_score():
+    """Without this a clamped 5 and a genuine 5 read identically, and the
+    reader cannot tell the score has stopped discriminating."""
+    out = _render_full(floored=True)
+    assert "-14" in out
+    assert "floor" in out.lower()
+
+
+def test_no_floored_score_line_for_an_unclamped_score():
+    out = _render_full(floored=False)
+    assert "floor" not in out.lower()

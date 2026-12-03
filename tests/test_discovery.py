@@ -11,7 +11,8 @@ from __future__ import annotations
 import pytest
 
 from wayfinder.agents import discovery
-from wayfinder.models import Constraints, CurrentStack, Scale
+from wayfinder.llm import MockNarrator
+from wayfinder.models import Constraints, CurrentStack, Scale, SystemProfile
 
 
 def _run(profile, narrator):
@@ -159,3 +160,96 @@ def test_the_score_never_leaves_the_documented_range(make_profile, narrator):
 
 def test_summary_is_narrated_prose_not_an_empty_string(make_profile, narrator):
     assert _run(make_profile(), narrator).summary.strip()
+
+
+# --- Review Focus item 3: duplicate integration channels ------------------
+#
+# The plan assigned this to Task 9, which deduplicated `business_drivers` -- a
+# different field. The defect lives here and in cloud_architecture, and shipped.
+
+
+def _signals(integration):
+    return discovery.run(
+        SystemProfile(name="Ref System", current_stack=CurrentStack(integration=integration)),
+        MockNarrator(),
+    )
+
+
+def test_a_duplicated_integration_channel_counts_once():
+    """`integration: ["SOAP", "SOAP"]` scored 76 against 88 for one SOAP: one
+    duplicated YAML line cost 12 readiness points and moved the cost tier from
+    S to M, doubling the reported programme length from 2 months to 4."""
+    once = _signals(["SOAP"])
+    twice = _signals(["SOAP", "SOAP"])
+    assert twice.readiness_score == once.readiness_score
+    assert len(twice.complexity_signals) == len(once.complexity_signals)
+
+
+@pytest.mark.parametrize(
+    "integration",
+    [
+        ["SOAP", "SOAP", "SOAP", "SOAP"],
+        ["SOAP", "soap"],
+        ["SOAP", " SOAP "],
+        ["SOAP", "Soap"],
+    ],
+)
+def test_duplicates_differing_only_in_case_or_padding_count_once(integration):
+    assert _signals(integration).readiness_score == _signals(["SOAP"]).readiness_score
+
+
+def test_duplicates_do_not_inflate_the_integration_fan_out_risk():
+    """The fan-out dependency risk triggers at >= 4 channels. Four copies of
+    one channel is not four channels."""
+    assert _signals(["SOAP"] * 4).dependency_risks == _signals(["SOAP"]).dependency_risks
+
+
+def test_genuinely_distinct_channels_still_each_count():
+    """The fix must not collapse real fan-out, which is the signal that matters."""
+    distinct = _signals(["SOAP", "FTP", "CORBA", "MQ Series"])
+    assert len(distinct.complexity_signals) == 4
+    assert any("fan-out" in r for r in distinct.dependency_risks)
+
+
+# --- framework version strings (review finding 8) -------------------------
+
+
+def _fw(frameworks):
+    return discovery.run(
+        SystemProfile(name="Ref System", current_stack=CurrentStack(frameworks=frameworks)),
+        MockNarrator(),
+    )
+
+
+@pytest.mark.parametrize(
+    "framework",
+    # Every entry here names a framework that IS in LEGACY_FRAMEWORKS
+    # ('ejb', 'jsf', 'struts', 'wicket'). WebLogic is deliberately absent from
+    # that vocabulary -- it is an application server, and adding it is a
+    # scoping decision, not a matching bug.
+    ["Struts 1.3", "Struts 1.x", "Struts", "JSF 1.2", "EJB 2.1", "Wicket 7", "Struts2"],
+)
+def test_a_framework_with_a_version_suffix_still_signals(framework):
+    """Exact set membership meant `frameworks: ["Struts 1.3"]` produced NO
+    signal, while `["Struts"]` produced one. `wayfinder-profile-authoring`
+    teaches `["Struts 1.3"]` in its canonical example, so an author following
+    the skill silently lost a 12-point readiness deduction -- enough to move
+    the migration pattern and the cost tier."""
+    assert _fw([framework]).complexity_signals, f"{framework} produced no signal"
+
+
+def test_a_modern_framework_with_a_version_is_not_flagged():
+    """The prefix match must not become a substring free-for-all."""
+    assert _fw(["Spring Boot 3.2", "Gin 1.9", "FastAPI 0.115"]).complexity_signals == []
+
+
+def test_a_framework_whose_name_merely_contains_a_legacy_name_is_not_flagged():
+    """"Strutsy" is not Struts; matching is on a word, then an optional
+    version, not on any substring."""
+    assert _fw(["Strutsworks"]).complexity_signals == []
+
+
+def test_the_signal_names_the_framework_as_the_author_wrote_it():
+    """A report that renames the author's stack is one they distrust."""
+    signals = _fw(["Struts 1.3"]).complexity_signals
+    assert any("Struts 1.3" in s for s in signals)
