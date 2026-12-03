@@ -22,6 +22,8 @@
 - EOL dates are a static table with `_VERIFIED_ON = "2026-12-03"`. Never `date.today()`.
 - Auto-approval note, exact string: `auto-approved in non-interactive mode; CRITICAL risk acknowledged`
 - Exit codes: `0` completed run (approve **or** request-changes), `2` profile load/validation failure, `3` interactive gate with no TTY, `4` `GovernanceError`.
+- **Every enum rendered into the report or a narrator brief must go through `.value`.** Verified on 3.14.2: `f"{S.A}"` for `class S(str, Enum)` prints `S.A`, not `a`; on 3.10 it prints `a`. `report.py:39` interpolates `report.governance.status` bare, so retyping it in Task 6 would render `` `GovernanceStatus.APPROVED` `` on 3.14 and `` `approved` `` on 3.10 — a golden written on the dev machine would fail on CI. The existing code already calls `.value` everywhere else; new enums (`GovernanceStatus`, `VolumeClass`, `MigrationMechanism`) get the same treatment.
+- **`console.print()` must not interpret report text as markup.** Verified: rich raises `rich.errors.MarkupError: closing tag '[/]' has nothing to close` on a report containing `[/]`, and silently strips any bracketed token matching a real style name. Risk descriptions already contain `[PCI DSS]`, `[GDPR]` and `[CRITICAL]`. Print the Markdown with `markup=False`.
 - Work stays on branch `feat/skills-and-tests`. Never commit to the parent `D:\projects\architect` repository. Never push without the owner asking.
 - `llm.py`'s `claude-sonnet-4-5` default is **out of scope**. Do not touch it.
 
@@ -30,10 +32,12 @@
 Input classes the spec implies but whose tests no task would otherwise own. Each line's test is added to the task named.
 
 1. **Empty or non-mapping profile YAML.** An empty file makes `yaml.safe_load` return `None` and `SystemProfile.model_validate(None)` raise; a YAML list does the same. A user expects a readable error and exit 2, not a traceback. → Task 12.
-2. **Non-ASCII system name on a Windows console.** `rich` printing a report containing non-cp1252 characters can raise `UnicodeEncodeError` on a default Windows terminal — the spec's own development platform. A user expects the report to render or be written. → Task 12.
+2. **Non-ASCII system name on a Windows console.** `rich` printing a report containing non-cp1252 characters can raise `UnicodeEncodeError` on a default Windows terminal — the spec's own development platform. A user expects the report to render or be written. → Task 12b.
+   **Use a character cp1252 genuinely cannot encode.** Verified: `ö` and `—` both encode fine in cp1252, so a name like `"Zahlungs-Kernsystem — Köln"` tests nothing. Use `₹` (`₹`), which raises and also suits the India-residency theme. Drive it by monkeypatching `sys.stdout` with `io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")`, since pytest's capture is not a cp1252 console; rich resolves `sys.stdout` at print time.
 3. **Duplicate integration channels.** `integration: ["SOAP", "SOAP"]` yields two identical complexity signals and two identically-named candidate services, inflating complexity points and therefore the cost tier. A user expects duplicates to count once. → Task 9.
 4. **Zero or negative scale values.** `peak_tps: -5` or `daily_transactions: 0` pass validation today and flow into threshold comparisons and the data-volume class. A user expects either rejection or sane handling, not a negative-TPS risk line. → Task 2 (validation) and Task 8 (volume class).
-5. **`--out` pointing at a directory or unwritable path.** `Path(args.out).write_text` raises `IsADirectoryError`/`PermissionError` after the whole graph has run, losing the work. A user expects exit 2 with a message. → Task 12.
+5. **`--out` pointing at a directory or unwritable path.** `Path(args.out).write_text` raises `IsADirectoryError`/`PermissionError` after the whole graph has run, losing the work. A user expects exit 2 with a message. → Task 12b.
+6. **Report text containing rich markup.** Verified: a report containing `[/]` crashes `console.print` with `MarkupError` after the entire graph has run. A user expects their report. → Task 12b.
 
 ---
 
@@ -118,11 +122,11 @@ Tests only. No source changes. Written from each heuristic's **intent**, so a wr
 
 **Interfaces:**
 - Consumes: Task 1 fixtures.
-- Produces: `make_profile(**overrides) -> SystemProfile` helper in `conftest.py` — a modern, clean, non-escalating baseline profile that individual tests mutate one field at a time. Tasks 3, 8, 9, 10, 11 consume it.
+- Produces: `make_profile` — a **pytest fixture returning a factory**, `make_profile(**overrides) -> SystemProfile`, defined in `conftest.py`. A fixture, not a bare module function, so later tasks can take it as a test parameter without needing a `tests/__init__.py` to import it. Tasks 3, 6, 8, 9, 10, 11 consume it.
 
-- [ ] **Step 1: Add `make_profile` to `conftest.py`**
+- [ ] **Step 1: Add the `make_profile` fixture to `conftest.py`**
 
-Defaults: `languages=["Java"]`, `frameworks=["Spring Boot"]`, `database="PostgreSQL 16"`, `deployment="cloud_kubernetes"`, `integration=["REST"]`, `regulatory=["SOX"]`, no `change_window`, no `uptime_sla`. Scores 100 with zero signals and zero dependency risks.
+The fixture yields a closure over these defaults: `languages=["Java"]`, `frameworks=["Spring Boot"]`, `database="PostgreSQL 16"`, `deployment="cloud_kubernetes"`, `integration=["REST"]`, `regulatory=["SOX"]`, no `change_window`, no `uptime_sla`. Scores 100 with zero signals and zero dependency risks.
 
 - [ ] **Step 2: Write the four test files**
 
@@ -239,9 +243,20 @@ If `allowed_msgpack_modules` is not readable as an attribute on the serializer, 
 Run: `.venv/Scripts/python.exe -m pytest tests/test_graph.py::test_every_model_is_in_the_checkpoint_allow_list -v`
 Expected: PASS today (`AdvisoryReport` and all current models are listed). If it fails, a model is already missing — fix `graph.py`, which is the bug this test exists to catch.
 
-- [ ] **Step 3: Add a round-trip test per profile**
+- [ ] **Step 3: Add a round-trip test per profile that asserts types, not keys**
 
-`test_interrupt_resume_round_trip` parametrized over both example YAMLs, asserting the resumed state carries `discovery`, `architecture`, `risk`, `cost` and `report`. This is the only real exercise of the serde path.
+`test_interrupt_resume_round_trip` parametrized over both example YAMLs. **Assert `isinstance` for each value**, not merely that the key is present: a type missing from the allow-list may come back as a plain `dict` with a warning rather than failing, and a key check passes either way.
+
+```python
+assert isinstance(s["discovery"], DiscoveryFinding)
+assert isinstance(s["architecture"], ArchitectureRecommendation)
+assert isinstance(s["risk"], RiskComplianceFinding)
+assert isinstance(s["cost"], CostRoiFinding)
+assert isinstance(s["report"], AdvisoryReport)
+assert isinstance(s["report"].phases[0], MigrationPhase)
+```
+
+Also add `filterwarnings = ["error::UserWarning"]` to `[tool.pytest.ini_options]` so a langgraph serialization warning fails the suite instead of scrolling past. If that proves too broad against the installed dependency set, narrow it to the specific warning message rather than dropping it.
 
 - [ ] **Step 4: Run, then commit**
 
@@ -466,55 +481,107 @@ git commit -am "feat: assign per-component migration patterns, reaching all six 
 
 ---
 
-### Task 12: Wire the new agents in, extend the report, harden the CLI
+### Task 12: Wire the new agents in and extend the report
 
 **Files:**
-- Modify: `src/wayfinder/graph.py`, `src/wayfinder/report.py`, `src/wayfinder/cli.py`, `src/wayfinder/agents/discovery.py`, `src/wayfinder/agents/cost_roi.py`, `src/wayfinder/models.py`
-- Test: `tests/test_cli.py` (create), `tests/test_report.py`, `tests/test_graph.py`
+- Modify: `src/wayfinder/graph.py`, `src/wayfinder/report.py`, `src/wayfinder/models.py`, `src/wayfinder/agents/discovery.py`, `src/wayfinder/agents/cost_roi.py`
+- Test: `tests/test_report.py`, `tests/test_graph.py`
 
 **Interfaces:**
 - Consumes: Tasks 6, 8, 9, 10, 11.
-- Produces: `GraphState` keys `data_migration`, `business_value`, `operating_model`; `AdvisoryReport.escalated: bool`; `DiscoveryFinding.raw_score: int` and `score_floored: bool`; `render_markdown(..., data_migration, business_value, operating_model)`.
+- Produces: `GraphState` keys `data_migration`, `business_value`, `operating_model`; `AdvisoryReport.escalated: bool`; `DiscoveryFinding.raw_score: int` and `score_floored: bool`; `render_markdown(..., data_migration, business_value, operating_model)`. Task 12b consumes the new `render_markdown` signature.
 
 - [ ] **Step 1: Write the failing tests**
 
-Graph: the three new nodes run between `architecture` and `risk`; `escalation` remains a conditional edge off `risk`; `governance` remains last; the Task 5 allow-list test still passes with the new models.
+Graph: the three new nodes run between `architecture` and `risk`; `escalation` remains a conditional edge off `risk`; `governance` remains last; the Task 5 allow-list and `isinstance` round-trip tests still pass with the new models.
 
-Report: the escalation line appears only when `escalated is True` and names the critical finding; the floored-score line appears only when `score_floored is True` and shows `raw_score`; trading's report has it and retail's does not; the three new sections render.
-
-CLI, all via `main([...])`:
-- `--auto-approve` on the trading profile exits 0 and the report records the spec's exact auto-approval note.
-- `--approve-note "mine"` records `mine`.
-- `--reject "NOTE"` exits 0 with `changes_requested`.
-- `--auto-approve --reject x` exits 2 (argparse mutual exclusion).
-- `--out <tmp_path>` writes the file.
-- **Review Focus 1:** an empty YAML file, a YAML list, and a profile missing `name` each exit 2 with a message and no traceback.
-- **Review Focus 5:** `--out <a directory>` exits 2 with a message.
-- **Review Focus 2:** a profile whose `name` is `"Zahlungs-Kernsystem — Köln"` renders and writes without raising.
-- No-TTY at the interactive gate (monkeypatch `console.input` to raise `EOFError`) exits 3.
-- A `GovernanceError` escaping the graph exits 4.
+Report:
+- The escalation line appears only when `escalated is True` and names the critical finding; trading has it, the Task 13 profile does not.
+- The floored-score line appears only when `score_floored is True` and shows `raw_score`; trading has it (raw `-14`), retail does not.
+- The three new sections render.
+- **Enum rendering:** assert the literal `` `approved` `` appears in the output and the string `GovernanceStatus` does **not**. Same for `VolumeClass` and `MigrationMechanism` in the data-migration section. This is the Global Constraint that would otherwise differ between 3.10 and 3.14.
 
 - [ ] **Step 2: Run to verify they fail**
 
 - [ ] **Step 3: Implement**
 
-`models.py`: add `AdvisoryReport.escalated` (default `False`), `DiscoveryFinding.raw_score` and `score_floored`; add the three new findings and two new enums to the allow-list. `discovery.run` keeps the clamp and `ge=0, le=100`, recording the pre-clamp value. `graph.py`: three nodes in sequence after `architecture`, passing `escalated` into the report. `report.py`: sections 7-9 plus the two conditional lines. `cli.py`: a mutually-exclusive argparse group; `load_profile` wrapped so `FileNotFoundError`, `yaml.YAMLError`, `pydantic.ValidationError` and a non-mapping document map to exit 2; `--out` write wrapped to exit 2; `EOFError`/`OSError` at the gate to exit 3; `GovernanceError` to exit 4; `--approve-note`. Also delete the placeholder-free `f` prefix in `cost_roi.py`'s `tco_note`.
-
-For Review Focus 2, write the report with `encoding="utf-8"` (already correct) and construct the `Console` so a Windows cp1252 terminal cannot raise — pass a safe error handler rather than letting `UnicodeEncodeError` escape.
+`models.py`: add `AdvisoryReport.escalated` (default `False`), `DiscoveryFinding.raw_score` and `score_floored`; add the three new findings and two new enums to the allow-list. `discovery.run` keeps the clamp and the `ge=0, le=100` bound, recording the pre-clamp value in `raw_score`. `graph.py`: the three nodes in sequence after `architecture`, with `escalated` passed into the report. `report.py`: sections 7-9, the two conditional lines, and `.value` on every enum interpolation including the existing line 39. Delete the placeholder-free `f` prefix on `cost_roi.py`'s `tco_note`.
 
 - [ ] **Step 4: Run the whole suite**
 
-Expected: all PASS, Task 1's goldens unchanged. New report sections are additive.
+Expected: all PASS, Task 1's goldens unchanged. The new report sections are additive.
 
-- [ ] **Step 5: Verify both examples still run end to end**
+- [ ] **Step 5: Commit**
 
-Run: `.venv/Scripts/wayfinder.exe run examples/legacy_trading_platform.yaml --auto-approve`
-Expected: exit 0, the readiness line reads `5/100`, the new sections appear.
+```bash
+git commit -am "feat: wire new agents into the graph and extend the report"
+```
+
+---
+
+### Task 12b: Harden the CLI and complete the governance gate
+
+Task 6 enforced the gate in the graph. This task is the other half: without it the README's headline interactive quickstart **exits 4**, because both shipped profiles carry a CRITICAL risk and `_prompt_for_decision` asks for a note only on reject.
+
+**Files:**
+- Modify: `src/wayfinder/cli.py`
+- Test: `tests/test_cli.py` (create)
+
+**Interfaces:**
+- Consumes: Task 6's `GovernanceStatus` and `GovernanceError`; Task 12's `render_markdown` signature.
+
+- [ ] **Step 1: Write the failing tests, all through `main([...])`**
+
+Decision paths:
+- `--auto-approve` on the trading profile exits 0 and records the spec's exact auto-approval note.
+- `--approve-note "mine"` records `mine`.
+- `--reject "NOTE"` exits 0 with `changes_requested`.
+- `--auto-approve --reject x` exits 2 (argparse mutual exclusion).
+
+**The interactive critical-risk re-prompt** — the gap this task exists to close:
+
+```python
+def test_interactive_approve_on_critical_risk_reprompts_for_a_note(monkeypatch, tmp_path):
+    answers = iter(["approve", "   ", "QSA engaged 2026-11-30"])
+    monkeypatch.setattr(cli.console, "input", lambda *a, **k: next(answers))
+    rc = cli.main(["run", "examples/legacy_trading_platform.yaml", "--out", str(tmp_path / "r.md")])
+    assert rc == 0
+    assert "QSA engaged 2026-11-30" in (tmp_path / "r.md").read_text(encoding="utf-8")
+```
+
+A blank note must be re-asked, not accepted, and never reach the graph.
+
+Error paths:
+- **Review Focus 1:** an empty YAML file, a YAML list, and a profile missing `name` each exit 2 with a message and no traceback.
+- **Review Focus 5:** `--out <a directory>` exits 2 with a message.
+- **Review Focus 2:** a profile named with `₹` writes and prints without raising, under a `cp1252`/`errors="strict"` stdout as described in Review Focus.
+- **Review Focus 6:** a profile whose `description` contains `[/]` renders without `MarkupError`.
+- No-TTY at the gate (`console.input` raising `EOFError`) exits 3.
+- A `GovernanceError` escaping the graph exits 4.
+
+- [ ] **Step 2: Run to verify they fail**
+
+Expected: the re-prompt test FAILS with `GovernanceError`, which is precisely the bug.
+
+- [ ] **Step 3: Implement**
+
+In `_prompt_for_decision`, when `payload["critical_risks"]` is non-empty and the reviewer approves, ask for a note and loop until it is non-blank after `strip()`, stating why it is required. Add a mutually-exclusive argparse group and `--approve-note`. Wrap `load_profile` so `FileNotFoundError`, `yaml.YAMLError`, `pydantic.ValidationError` and a non-mapping document all map to exit 2; wrap the `--out` write to exit 2; map `EOFError`/`OSError` at the gate to exit 3 and `GovernanceError` to exit 4. Print the Markdown with `markup=False`, and construct the `Console` so a cp1252 terminal cannot raise `UnicodeEncodeError`. **Confirm the `Console` constructor actually exposes the encoding-error option before relying on it** — if it does not, write through an explicitly reconfigured stream instead.
+
+- [ ] **Step 4: Run the whole suite**
+
+- [ ] **Step 5: Verify all three CLI paths by hand**
+
+```bash
+.venv/Scripts/wayfinder.exe run examples/legacy_trading_platform.yaml --auto-approve
+printf 'approve\nQSA engaged\n' | .venv/Scripts/wayfinder.exe run examples/legacy_trading_platform.yaml
+.venv/Scripts/wayfinder.exe run examples/legacy_trading_platform.yaml --reject "Need a DR plan"
+```
+Expected: exit 0 each time, readiness `5/100`, and the second records `QSA engaged`.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git commit -am "feat: wire new agents into the graph, extend the report, harden the CLI"
+git commit -am "fix: complete the governance gate in the CLI and harden error paths"
 ```
 
 ---
@@ -571,7 +638,9 @@ git commit -am "test: add a non-escalating third example profile"
 
 - [ ] **Step 4: Write the CI workflow**
 
-`.github/workflows/tests.yml`: matrix on Python 3.10 and 3.14, `pip install -e ".[dev]"`, `pytest`, then both example profiles with `--auto-approve`. Spec 12.6 notes this is beyond the original scope.
+`.github/workflows/tests.yml`: matrix on Python 3.10 and 3.14, `pip install -e ".[dev]"`, `pytest`, then all three example profiles with `--auto-approve`, plus the interactive path with piped stdin (`printf 'approve\nnote\n' | wayfinder run ...`). Verified that langgraph 1.2.25 ships a `py3-none-any` wheel, so the 3.10 job installs. Spec 12.6 notes this workflow is beyond the original scope.
+
+**Note in the workflow file that Python 3.10 reached end of life on 2026-10-01** (python.org, verified 2026-12-03). The matrix still includes it because `pyproject.toml` declares `requires-python = ">=3.10"` and an untested floor is a false claim — the 3.14 and 3.10 divergence in enum formatting found during planning is exactly the kind of bug the job catches. Raising the floor to 3.11 is a reasonable follow-up and is **left to the owner**, not decided here.
 
 - [ ] **Step 5: Make every README claim true**
 
@@ -596,9 +665,16 @@ git commit -m "docs: add Claude Code skills, CI, and make every README claim tru
 
 ## Self-Review
 
-**Spec coverage.** Goals 1-6 map to tasks: 1 → Tasks 1-5, 13; 2 → Tasks 8-10; 3 → Task 11; 4 → Task 6; 5 → Task 14; 6 → Task 14. Spec 8.1→8-10, 8.2→11, 8.3→6, 8.4→12, 8.5→7, 8.6→12, 8.7→13, 8.8→14, 8.9→1-5 and each agent task, 8.10→12 and 14. Spec 12.1→11, 12.2→6, 12.3→8, 12.4→11, 12.5→14, 12.6→14. Spec 13.1 is Stage B. 13.2→8. 13.3→11. Stages B and C are deliberately out of this plan and need their own.
+**Spec coverage.** Goals 1-6 map to tasks: 1 → Tasks 1-5, 13; 2 → Tasks 8-10; 3 → Task 11; 4 → Tasks 6 **and 12b**; 5 → Task 14; 6 → Task 14. Spec 8.1→8-10, 8.2→11, 8.3→**6 and 12b**, 8.4→12, 8.5→7, 8.6→12, 8.7→13, 8.8→14, 8.9→1-5 and each agent task, 8.10→12, 12b and 14. Spec 12.1→11, 12.2→6, 12.3→8, 12.4→11, 12.5→14, 12.6→14. Spec 13.1 is Stage B. 13.2→8. 13.3→11. Stages B and C are deliberately out of this plan and need their own.
 
-**Gap found and closed:** spec 8.10 defers `llm.py`'s model id to its own change. No task touches it, and Global Constraints now says so explicitly so no implementer picks a model id from memory.
+**Gaps found and closed.**
+
+1. Spec 8.10 defers `llm.py`'s model id to its own change. No task touches it, and Global Constraints says so explicitly so no implementer picks a model id from memory.
+2. **Spec 8.3 was mapped to Task 6 alone, which covered only the graph side.** Nothing updated `_prompt_for_decision`, which asks for a note only on reject — so after Task 6 the README's headline interactive quickstart would exit 4 on both shipped profiles. Task 12b now owns the CLI half, with the re-prompt loop as its lead test. Task 12 was split so the CLI work can be rejected independently of the graph wiring.
+3. **The enum-rendering constraint had no owner.** Verified on 3.14.2 that `f"{S.A}"` gives `S.A` for a `(str, Enum)` while 3.10 gives `a`; `report.py:39` interpolates the status bare. Now a Global Constraint with assertions in Task 12.
+4. **Review Focus 2's test string was wrong.** `ö` and `—` both encode in cp1252, so the original string would have passed without exercising anything. Changed to `₹`, verified to raise.
+5. **A latent crash had no task.** `console.print` on a report containing `[/]` raises `MarkupError` after the full graph has run. Added as Review Focus 6, owned by Task 12b.
+6. **Task 5's round-trip asserted keys, not types**, which a dict fallback would satisfy. Now asserts `isinstance` per value plus a warnings filter.
 
 **Type consistency.** `GovernanceStatus` is introduced in Task 6 and consumed by 12 and 14 under that name. `DataMigrationFinding`, `BusinessValueFinding` and `OperatingModelFinding` are defined in Tasks 8-10 and consumed in 12 under those names. `component_patterns` is Task 11 only. `run_graph` and `make_profile` are defined in Tasks 1 and 2 and used throughout.
 
