@@ -1,0 +1,123 @@
+"""Operating model agent: sizes the organisation that has to run the result.
+
+A migration plan that names services but not the teams who will own them is
+half a plan, and the two things it most often gets wrong are both here: an SLA
+nobody is staffed to meet, and a legacy language nobody left knows.
+
+Vocabulary follows Skelton and Pais's team topologies, because it is the
+shared language most architecture functions already use.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Optional
+
+from ..llm import Narrator
+from ..models import (
+    ArchitectureRecommendation,
+    DiscoveryFinding,
+    OperatingModelFinding,
+    SystemProfile,
+)
+
+#: Services one two-pizza squad can own without the cognitive load tipping over.
+SERVICES_PER_SQUAD = 3
+
+#: Above this many squads, shared concerns stop fitting inside the
+#: stream-aligned squads and a platform team earns its cost.
+PLATFORM_TEAM_SQUAD_THRESHOLD = 2
+
+#: Emitted by discovery.py for an unfamiliar language. Coupling to this string
+#: is deliberate but unwelcome: Stage B should give DiscoveryFinding typed
+#: signal kinds so this becomes a field lookup instead of a prefix match.
+_LEGACY_LANGUAGE_SIGNAL_PREFIX = "legacy language in use:"
+
+# Reusing discovery's vocabularies keeps one definition of "legacy" in the
+# codebase rather than two that can drift apart.
+from .discovery import LEGACY_FRAMEWORKS, LEGACY_LANGUAGES  # noqa: E402
+
+
+def _squad_count(service_count: int) -> int:
+    return max(1, math.ceil(service_count / SERVICES_PER_SQUAD))
+
+
+def _topology(squad_count: int, discovery: DiscoveryFinding) -> list[str]:
+    topology = ["stream-aligned"]
+    if squad_count > PLATFORM_TEAM_SQUAD_THRESHOLD:
+        topology.append("platform")
+    if any(
+        signal.startswith(_LEGACY_LANGUAGE_SIGNAL_PREFIX)
+        for signal in discovery.complexity_signals
+    ):
+        topology.append("enabling")
+    return topology
+
+
+def _skills_gap(profile: SystemProfile) -> list[str]:
+    """Only the parts of the stack the target architecture leaves behind.
+
+    Listing the whole stack would make this noise a reader learns to skip, so
+    modern elements that carry forward are excluded.
+    """
+    gap: list[str] = []
+    for language in profile.current_stack.languages:
+        if language.casefold() in LEGACY_LANGUAGES:
+            gap.append(language)
+    for framework in profile.current_stack.frameworks:
+        if framework.casefold() in LEGACY_FRAMEWORKS:
+            gap.append(framework)
+    return gap
+
+
+def _on_call_model(uptime_sla: Optional[str]) -> str:
+    """An SLA the staffing model cannot support is a commitment that will be
+    missed, so the rota it implies is stated rather than left to be discovered
+    after go-live."""
+    if not uptime_sla:
+        return "business-hours"
+    digits = uptime_sla.replace("%", "").strip()
+    if "99.9" in digits:
+        return "follow-the-sun"
+    if "99.5" in digits or "99.6" in digits or "99.7" in digits or "99.8" in digits:
+        return "extended"
+    return "business-hours"
+
+
+def run(
+    profile: SystemProfile,
+    discovery: DiscoveryFinding,
+    architecture: ArchitectureRecommendation,
+    narrator: Narrator,
+) -> OperatingModelFinding:
+    squads = _squad_count(len(architecture.candidate_services))
+    topology = _topology(squads, discovery)
+    gap = _skills_gap(profile)
+    on_call = _on_call_model(profile.constraints.uptime_sla)
+
+    brief_lines = [
+        f"- delivery shape: {squads} stream-aligned squad(s) for "
+        f"{len(architecture.candidate_services)} candidate service(s)",
+        f"- team topology: {', '.join(topology)}",
+        f"- on-call model implied by the stated SLA: {on_call}",
+    ]
+    if gap:
+        brief_lines.append(
+            f"- skills the target architecture leaves behind and the squads must still "
+            f"cover during migration: {', '.join(gap)}"
+        )
+    if "enabling" in topology:
+        brief_lines.append(
+            "- an enabling team is needed: the current stack uses a language the "
+            "delivery squads are unlikely to know"
+        )
+
+    summary = narrator.narrate(role="operating model advisor", brief="\n".join(brief_lines))
+
+    return OperatingModelFinding(
+        squad_count=squads,
+        topology=topology,
+        skills_gap=gap,
+        on_call_model=on_call,
+        summary=summary,
+    )

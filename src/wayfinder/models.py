@@ -170,6 +170,16 @@ class BusinessValueFinding(BaseModel):
     summary: str
 
 
+class OperatingModelFinding(BaseModel):
+    """Who runs the result: squad count, topology, skills gap, on-call rota."""
+
+    squad_count: int
+    topology: list[str]
+    skills_gap: list[str]
+    on_call_model: str
+    summary: str
+
+
 class GovernanceStatus(str, Enum):
     """The closed vocabulary of governance outcomes.
 
