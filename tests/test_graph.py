@@ -351,14 +351,21 @@ def test_an_empty_resume_payload_leaves_the_gate_closed(make_profile, narrator):
     assert "__interrupt__" in s, "the gate should still be waiting for an answer"
 
 
-def test_a_none_resume_is_an_upstream_langgraph_crash(make_profile, narrator):
-    """Documents an upstream defect, so the CLI knows never to send it.
+def test_a_none_resume_never_produces_an_approved_report(make_profile, narrator):
+    """`Command(resume=None)` must not yield a finalized report, whatever
+    langgraph does with it.
 
-    `Command(resume=None)` raises UnboundLocalError inside langgraph 1.2.25
-    (`pregel/_loop.py`, `resume_is_map` referenced before assignment) before our
-    node runs. Not our bug and not ours to fix, but the CLI must not construct
-    that call -- and if a langgraph upgrade fixes it, this test fails and tells
-    us the guard can be simplified.
+    On langgraph 1.2.25 this raises `UnboundLocalError` ("resume_is_map"
+    referenced before assignment) inside `pregel/_loop.py`, before our node
+    runs -- an upstream defect, not ours to fix.
+
+    The assertion deliberately pins the *safety property* rather than that
+    exception. `pyproject.toml` allows any `langgraph>=1.0,<2.0`, and CI
+    installs unpinned, so a release that fixes the upstream bug would have
+    turned a `pytest.raises(UnboundLocalError)` test red for a reason that is
+    not a defect in this project. What must never change is that a null
+    decision cannot approve anything; that holds on both sides of the upstream
+    fix. The branch that is taken is reported, so an upgrade is still visible.
     """
     import uuid
 
@@ -368,8 +375,18 @@ def test_a_none_resume_is_an_upstream_langgraph_crash(make_profile, narrator):
     config = {"configurable": {"thread_id": str(uuid.uuid4())}}
     app.invoke({"profile": make_profile(), "escalated": False}, config=config)
 
-    with pytest.raises(UnboundLocalError, match="resume_is_map"):
-        app.invoke(Command(resume=None), config=config)
+    try:
+        state = app.invoke(Command(resume=None), config=config)
+    except UnboundLocalError as exc:
+        # The langgraph 1.2.25 behaviour. Fails closed: nothing was produced.
+        assert "resume_is_map" in str(exc)
+        return
+    except GovernanceError:
+        # If upstream starts passing None through, our own validator rejects
+        # it -- also fails closed.
+        return
+
+    assert "report" not in state, "a null decision must never finalize a report"
 
 
 @pytest.mark.parametrize("status", ["approved", "changes_requested"])

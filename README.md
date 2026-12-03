@@ -226,7 +226,11 @@ pip install -e ".[dev]"
 pytest
 ```
 
-**576 tests, all offline** (`MockNarrator`, no network, under five seconds). CI runs them on Python 3.12 — the declared floor — and 3.14, then runs all three example profiles end to end, because an untested floor is a false claim and a README that documents a failing command is worse than one that documents nothing.
+**576 tests, all offline** (`MockNarrator`, no network, under five seconds).
+
+[`.github/workflows/tests.yml`](.github/workflows/tests.yml) is configured to run them on Python **3.12** — the declared floor — and **3.14**, then all three example profiles end to end, the piped interactive path, a rejection, and an unusable profile. Testing the declared floor is the point: an untested floor is a false claim.
+
+Locally the suite has been verified on **3.14.2 only**, which is the one interpreter on the development machine. The 3.12 leg is configured and has not yet been observed passing — stated here rather than implied, since that is the same claim this page was fixed for making.
 
 | File | Tests | What it holds |
 |---|---:|---|
