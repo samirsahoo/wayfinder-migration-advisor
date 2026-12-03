@@ -1,0 +1,68 @@
+name: tests
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.12 is the declared floor in pyproject.toml. An untested floor is a
+        # false claim, so it is tested here rather than assumed. 3.14 is the
+        # version this was developed on, and the one that exposed the
+        # (str, Enum) f-string rendering change the report had to be fixed for.
+        python-version: ["3.12", "3.14"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Test suite
+        run: pytest -q
+
+      - name: Every example profile runs end to end
+        # The README quotes output from these. A README that documents a
+        # failing command is the defect this CI job exists to catch.
+        run: |
+          for profile in examples/*.yaml; do
+            echo "::group::$profile"
+            wayfinder run "$profile" --auto-approve --out "/tmp/$(basename "$profile" .yaml).md"
+            echo "::endgroup::"
+          done
+
+      - name: The interactive gate works with piped stdin
+        # Both the trading and retail profiles carry a CRITICAL risk, so this
+        # also exercises the enforced reviewer-note rule: a blank note here
+        # would exit 4.
+        run: |
+          printf 'approve\nCI reviewer note\n' | wayfinder run examples/legacy_trading_platform.yaml --out /tmp/interactive.md
+          grep -q 'CI reviewer note' /tmp/interactive.md
+
+      - name: A rejection is a successful run with a negative verdict
+        run: |
+          wayfinder run examples/retail_order_platform.yaml --reject "CI rejection path" --out /tmp/rejected.md
+          grep -q 'changes_requested' /tmp/rejected.md
+
+      - name: An unusable profile fails cleanly, without a traceback
+        run: |
+          : > /tmp/empty.yaml
+          set +e
+          output=$(wayfinder run /tmp/empty.yaml 2>&1)
+          code=$?
+          set -e
+          echo "$output"
+          test "$code" -eq 2
+          ! grep -q 'Traceback' <<<"$output"

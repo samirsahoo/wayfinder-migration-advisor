@@ -191,3 +191,124 @@ def test_the_non_escalating_example_is_not_named_for_a_commodity_capability(run_
     s = run_graph(profile, APPROVE)
     patterns = set(s["architecture"].component_patterns.values())
     assert patterns == {s["architecture"].migration_pattern}
+
+
+# --- the README's own claims ----------------------------------------------
+#
+# The README quotes concrete figures for all three examples. Every one of them
+# was wrong or stale before this stage, including a claim ("the governance
+# interrupt survives a process restart") that the same file's limitations
+# section contradicted. Pinning them here is what stops that recurring: a
+# heuristic change that moves a documented number now fails the build.
+
+README = Path(__file__).parent.parent / "README.md"
+
+
+def _readme() -> str:
+    return README.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "example,score,pattern,tier,escalates",
+    [
+        ("legacy_trading_platform.yaml", 5, "refactor", "XL", True),
+        ("retail_order_platform.yaml", 82, "replatform", "L", True),
+        ("internal_reporting_tool.yaml", 94, "replatform", "S", False),
+    ],
+)
+def test_the_readme_quotes_the_real_values(run_graph, example, score, pattern, tier, escalates):
+    """Each tuple here is also quoted verbatim in the README's example block."""
+    s = run_graph(load_profile(EXAMPLES_DIR / example), APPROVE)
+    assert s["discovery"].readiness_score == score
+    assert s["architecture"].migration_pattern.value == pattern
+    assert s["cost"].cost_tier.value == tier
+    assert s["escalated"] is escalates
+
+    body = _readme()
+    assert f"{score}/100" in body
+    assert f"{tier}," in body
+
+
+def test_the_readme_does_not_claim_the_pause_survives_a_restart():
+    """`MemorySaver` is in-process. The README asserted this and then denied it
+    two sections later; the denial was the true half."""
+    body = _readme().lower()
+    assert "interrupt survives a process restart" not in body
+    assert "memorysaver" in body and "in-process" in body
+
+
+def test_the_readme_test_count_matches_the_suite(request):
+    """A documented test count is a claim like any other -- the README said six
+    when the directory held none.
+
+    Counted from the live collected session, not from the README's own table:
+    comparing the README to itself would pass while both were stale.
+    """
+    import re
+    from collections import Counter
+
+    items = request.session.items
+    if len(items) < 100:
+        pytest.skip("partial run: the count is only meaningful over the whole suite")
+
+    match = re.search(r"\*\*(\d+) tests, all offline\*\*", _readme())
+    assert match, "the README no longer states a test count"
+    assert int(match.group(1)) == len(items), (
+        f"README claims {match.group(1)} tests; the suite collects {len(items)}"
+    )
+
+    per_file = Counter(Path(str(i.fspath)).name for i in items)
+    for name, claimed in re.findall(r"^\| `(test_\w+\.py)` \| +(\d+) \|", _readme(), re.M):
+        assert per_file[name] == int(claimed), (
+            f"README claims {claimed} tests in {name}; it has {per_file[name]}"
+        )
+    assert set(re.findall(r"^\| `(test_\w+\.py)` \|", _readme(), re.M)) == set(per_file), (
+        "the README's test-file table does not list exactly the suite's files"
+    )
+
+
+def test_the_readme_eol_verification_date_matches_the_code():
+    from wayfinder.agents.data_migration import EOL_VERIFIED_ON
+
+    assert EOL_VERIFIED_ON in _readme()
+
+
+def test_every_readme_eol_row_matches_the_knowledge_base():
+    """A date in prose that disagrees with the table in code is the failure
+    mode this whole stage exists to remove."""
+    import re
+
+    from wayfinder.agents.data_migration import DATABASE_EOL
+
+    rows = re.findall(r"^\| (Oracle Database|SQL Server|PostgreSQL) \| (\S+) \| (\d{4}-\d{2}-\d{2}) \|", _readme(), re.M)
+    assert rows, "the README's end-of-support table is gone"
+    for product, version, date in rows:
+        assert DATABASE_EOL[product][version] == date, f"{product} {version}"
+    assert len(rows) == sum(len(v) for v in DATABASE_EOL.values()), "README omits an entry"
+
+
+def test_every_example_file_is_documented_in_the_readme():
+    body = _readme()
+    for path in sorted(EXAMPLES_DIR.glob("*.yaml")):
+        assert path.name in body, f"{path.name} is shipped but not documented"
+
+
+def test_the_readme_documents_every_exit_code():
+    from wayfinder import cli
+
+    body = _readme()
+    for code in (cli.EXIT_BAD_PROFILE, cli.EXIT_NO_TTY, cli.EXIT_GOVERNANCE):
+        assert f"| {code} |" in body, f"exit code {code} is undocumented"
+
+
+def test_the_readme_documents_every_shipped_skill():
+    body = _readme()
+    skills = sorted(p.name for p in (README.parent / ".claude" / "skills").iterdir() if p.is_dir())
+    for name in skills:
+        assert f"`{name}`" in body, f"{name} is shipped but not documented"
+
+
+def test_the_readme_regulation_count_matches_the_knowledge_base():
+    from wayfinder.agents.risk_compliance import REGULATION_KNOWLEDGE_BASE
+
+    assert f"covers {len(REGULATION_KNOWLEDGE_BASE)} regimes" in _readme()
