@@ -12,7 +12,8 @@
 
 ## Global Constraints
 
-- Python floor is **3.10**. No 3.11+ syntax (no `Self`, no `except*`, no `enum.StrEnum`).
+- Python floor is **3.12** (raised from 3.10 by the owner on 2026-12-03, done in commit before Task 1). 3.10 reached end of life on 2026-10-01 and 3.11 is already security-fixes-only until 2027-10; 3.12 is in bugfix status until 2028-10. `enum.StrEnum`, `Self` and `except*` are therefore all available — but see the enum constraint below, which still applies.
+- `pyproject.toml` build-system requires **`setuptools>=77`**, which is what the SPDX `license = "MIT"` string needs. Verified: the install is warning-free.
 - Every agent keeps the signature convention `run(profile, ...prior findings, narrator) -> Finding`.
 - No agent may receive another agent's free text — typed findings only. Narrator briefs are built from typed fields.
 - Every new `BaseModel` or `Enum` in `models.py` **must** be added to `_CHECKPOINT_SERDE`'s `allowed_msgpack_modules` in `graph.py`. Task 5 adds the test that enforces this.
@@ -22,7 +23,7 @@
 - EOL dates are a static table with `_VERIFIED_ON = "2026-12-03"`. Never `date.today()`.
 - Auto-approval note, exact string: `auto-approved in non-interactive mode; CRITICAL risk acknowledged`
 - Exit codes: `0` completed run (approve **or** request-changes), `2` profile load/validation failure, `3` interactive gate with no TTY, `4` `GovernanceError`.
-- **Every enum rendered into the report or a narrator brief must go through `.value`.** Verified on 3.14.2: `f"{S.A}"` for `class S(str, Enum)` prints `S.A`, not `a`; on 3.10 it prints `a`. `report.py:39` interpolates `report.governance.status` bare, so retyping it in Task 6 would render `` `GovernanceStatus.APPROVED` `` on 3.14 and `` `approved` `` on 3.10 — a golden written on the dev machine would fail on CI. The existing code already calls `.value` everywhere else; new enums (`GovernanceStatus`, `VolumeClass`, `MigrationMechanism`) get the same treatment.
+- **Every enum rendered into the report or a narrator brief must go through `.value`.** Verified on 3.14.2: `f"{S.A}"` for `class S(str, Enum)` prints `S.A`, not `a`. `report.py:39` interpolates `report.governance.status` bare, so retyping it in Task 6 would render `` `GovernanceStatus.APPROVED` `` into the report. Raising the floor to 3.12 removes the *cross-version* divergence but **not** the bug — 3.12 and 3.14 both print `S.A`. The existing code already calls `.value` everywhere else; new enums (`GovernanceStatus`, `VolumeClass`, `MigrationMechanism`) get the same treatment. Keep `(str, Enum)` rather than switching to `enum.StrEnum`: `StrEnum` would format as the value and mask the need for `.value`, leaving the next enum someone adds broken.
 - **`console.print()` must not interpret report text as markup.** Verified: rich raises `rich.errors.MarkupError: closing tag '[/]' has nothing to close` on a report containing `[/]`, and silently strips any bracketed token matching a real style name. Risk descriptions already contain `[PCI DSS]`, `[GDPR]` and `[CRITICAL]`. Print the Markdown with `markup=False`.
 - Work stays on branch `feat/skills-and-tests`. Never commit to the parent `D:\projects\architect` repository. Never push without the owner asking.
 - `llm.py`'s `claude-sonnet-4-5` default is **out of scope**. Do not touch it.
@@ -638,9 +639,7 @@ git commit -am "test: add a non-escalating third example profile"
 
 - [ ] **Step 4: Write the CI workflow**
 
-`.github/workflows/tests.yml`: matrix on Python 3.10 and 3.14, `pip install -e ".[dev]"`, `pytest`, then all three example profiles with `--auto-approve`, plus the interactive path with piped stdin (`printf 'approve\nnote\n' | wayfinder run ...`). Verified that langgraph 1.2.25 ships a `py3-none-any` wheel, so the 3.10 job installs. Spec 12.6 notes this workflow is beyond the original scope.
-
-**Note in the workflow file that Python 3.10 reached end of life on 2026-10-01** (python.org, verified 2026-12-03). The matrix still includes it because `pyproject.toml` declares `requires-python = ">=3.10"` and an untested floor is a false claim — the 3.14 and 3.10 divergence in enum formatting found during planning is exactly the kind of bug the job catches. Raising the floor to 3.11 is a reasonable follow-up and is **left to the owner**, not decided here.
+`.github/workflows/tests.yml`: matrix on Python **3.12 and 3.14** — the declared floor and the dev version — `pip install -e ".[dev]"`, `pytest`, then all three example profiles with `--auto-approve`, plus the interactive path with piped stdin (`printf 'approve\nnote\n' | wayfinder run ...`). Testing the declared floor is the point: an untested floor is a false claim. Spec 12.6 notes this workflow is beyond the original scope.
 
 - [ ] **Step 5: Make every README claim true**
 
