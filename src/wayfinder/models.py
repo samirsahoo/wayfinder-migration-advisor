@@ -40,6 +40,23 @@ class CostTier(str, Enum):
     XL = "XL"  # 12+ months, programme-level
 
 
+class VolumeClass(str, Enum):
+    """How much data has to move, which drives the migration mechanism."""
+
+    S = "S"  # under 100k transactions a day
+    M = "M"  # under 2M
+    L = "L"  # under 20M
+    XL = "XL"  # 20M and above
+
+
+class MigrationMechanism(str, Enum):
+    """How the data gets from the legacy store to the target."""
+
+    DUMP_RESTORE = "dump_restore"
+    CDC_REPLICATION = "cdc_replication"
+    DUAL_WRITE = "dual_write"
+
+
 class CurrentStack(BaseModel):
     languages: list[str] = Field(default_factory=list)
     frameworks: list[str] = Field(default_factory=list)
@@ -110,6 +127,22 @@ class CostRoiFinding(BaseModel):
     estimated_duration_months: int
     three_year_tco_note: str
     projected_efficiency_gain_pct: int
+    summary: str
+
+
+class DataMigrationFinding(BaseModel):
+    """The data tier's own assessment: what is being migrated, from what, and
+    whether the move can be undone."""
+
+    database_product: str
+    database_version: Optional[str] = None
+    version_recognised: bool = False
+    end_of_support: bool = False
+    end_of_support_date: Optional[str] = None
+    eol_verified_on: str
+    volume_class: VolumeClass
+    mechanism: MigrationMechanism
+    reversible: bool
     summary: str
 
 

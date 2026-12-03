@@ -35,9 +35,11 @@ from .models import (
     CostRoiFinding,
     CostTier,
     CurrentStack,
+    DataMigrationFinding,
     DiscoveryFinding,
     GovernanceDecision,
     GovernanceStatus,
+    MigrationMechanism,
     MigrationPattern,
     MigrationPhase,
     RiskComplianceFinding,
@@ -45,6 +47,7 @@ from .models import (
     RiskSeverity,
     Scale,
     SystemProfile,
+    VolumeClass,
 )
 
 # The checkpointer serializes graph state (including our Pydantic models) to
@@ -69,6 +72,9 @@ _ALLOWED_MODELS = [
     RiskComplianceFinding,
     CostRoiFinding,
     CostTier,
+    DataMigrationFinding,
+    VolumeClass,
+    MigrationMechanism,
     GovernanceDecision,
     GovernanceStatus,
     MigrationPhase,
