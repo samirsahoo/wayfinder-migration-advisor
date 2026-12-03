@@ -146,6 +146,30 @@ class DataMigrationFinding(BaseModel):
     summary: str
 
 
+class DriverAssessment(BaseModel):
+    """One stated business driver, and whether the recommendation delivers it."""
+
+    driver: str
+    category: str
+    delivered: bool
+    kpi: str
+    first_observable_phase: str
+
+
+class BusinessValueFinding(BaseModel):
+    """Whether the recommended pattern delivers the business case.
+
+    `unmet_drivers` is the field that earns this agent its place: it names the
+    goals the roadmap will not achieve, which is what a sponsor needs to see
+    before approving it.
+    """
+
+    assessments: list[DriverAssessment]
+    unmet_drivers: list[str]
+    unclassified_drivers: list[str]
+    summary: str
+
+
 class GovernanceStatus(str, Enum):
     """The closed vocabulary of governance outcomes.
 
