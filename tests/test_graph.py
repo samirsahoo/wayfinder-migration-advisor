@@ -17,7 +17,10 @@ import yaml
 
 from wayfinder.models import Constraints, CurrentStack, Scale, SystemProfile
 
-APPROVE = {"status": "approved", "note": ""}
+# Both shipped example profiles carry a CRITICAL risk (PCI DSS), and the
+# governance gate now refuses to approve one without a documented reviewer
+# note. Tests that only need a successful approval supply one here.
+APPROVE = {"status": "approved", "note": "test reviewer: CRITICAL risk reviewed and accepted"}
 
 
 # --- the six tests README.md documents ------------------------------------
@@ -265,3 +268,176 @@ def test_interrupt_resume_round_trip_preserves_model_types(path, narrator):
     assert isinstance(s["report"].governance, GovernanceDecision)
     assert isinstance(s["report"].phases[0], MigrationPhase)
     assert s["report"].phases, "a resumed report with no phases means the state was lost"
+
+
+# --- the enforced governance gate -----------------------------------------
+#
+# Before this, graph.py did `decision.get("status", "approved")`: a resume
+# payload with no status was silently treated as an approval, and a CRITICAL
+# risk could be waved through with an empty reviewer note despite
+# agents/governance.py's docstring claiming otherwise.
+
+
+# Payloads langgraph forwards to the node. `{}` and `None` are excluded here
+# and covered separately below: langgraph treats a falsy resume as "not a
+# resume" and never reaches our validation.
+@pytest.mark.parametrize(
+    "resume",
+    [
+        pytest.param({"note": "x"}, id="no-status-key"),
+        pytest.param({"status": "banana", "note": ""}, id="unknown-status"),
+        pytest.param({"status": "pending", "note": ""}, id="pending-is-not-an-answer"),
+        pytest.param({"status": None, "note": ""}, id="null-status"),
+        pytest.param("not-a-status", id="bare-nonsense-string"),
+        pytest.param(42, id="integer"),
+    ],
+)
+def test_an_invalid_decision_raises_rather_than_approving(run_graph, make_profile, resume):
+    """A gate that defaults to "approved" on malformed input is worse than no
+    gate, because the report then carries an approval no human gave."""
+    from wayfinder.errors import GovernanceError
+
+    with pytest.raises(GovernanceError):
+        run_graph(make_profile(), resume)
+
+
+@pytest.mark.parametrize(
+    "decision",
+    [
+        pytest.param({"note": "x"}, id="no-status-key"),
+        pytest.param({}, id="empty-dict"),
+        pytest.param({"status": "banana"}, id="unknown-status"),
+        pytest.param({"status": "pending"}, id="pending"),
+        pytest.param({"status": None}, id="null-status"),
+        pytest.param("not-a-status", id="bare-nonsense-string"),
+        pytest.param(None, id="none"),
+        pytest.param(42, id="integer"),
+        pytest.param([], id="list"),
+    ],
+)
+def test_validate_decision_rejects_every_malformed_payload(decision):
+    """Unit-level matrix for the validator itself, including the two payloads
+    the graph cannot deliver (see the two tests below). The validator is the
+    authority, so it must reject all of them regardless of what reaches it."""
+    from wayfinder.errors import GovernanceError
+    from wayfinder.graph import _validate_decision
+    from wayfinder.models import RiskComplianceFinding
+
+    with pytest.raises(GovernanceError):
+        _validate_decision(decision, RiskComplianceFinding(risks=[], summary=""))
+
+
+def test_an_empty_resume_payload_leaves_the_gate_closed(make_profile, narrator):
+    """langgraph treats a falsy resume as "no answer given", so the run stays
+    paused instead of reaching our validator. That is still fail-safe -- what
+    matters is that no report is produced -- so it is pinned as the behaviour
+    rather than forced to raise."""
+    import uuid
+
+    from wayfinder.graph import Command, build_graph
+
+    app = build_graph(narrator=narrator)
+    config = {"configurable": {"thread_id": str(uuid.uuid4())}}
+    app.invoke({"profile": make_profile(), "escalated": False}, config=config)
+    s = app.invoke(Command(resume={}), config=config)
+
+    assert "report" not in s, "an empty decision must never finalize a report"
+    assert "__interrupt__" in s, "the gate should still be waiting for an answer"
+
+
+def test_a_none_resume_is_an_upstream_langgraph_crash(make_profile, narrator):
+    """Documents an upstream defect, so the CLI knows never to send it.
+
+    `Command(resume=None)` raises UnboundLocalError inside langgraph 1.2.25
+    (`pregel/_loop.py`, `resume_is_map` referenced before assignment) before our
+    node runs. Not our bug and not ours to fix, but the CLI must not construct
+    that call -- and if a langgraph upgrade fixes it, this test fails and tells
+    us the guard can be simplified.
+    """
+    import uuid
+
+    from wayfinder.graph import Command, build_graph
+
+    app = build_graph(narrator=narrator)
+    config = {"configurable": {"thread_id": str(uuid.uuid4())}}
+    app.invoke({"profile": make_profile(), "escalated": False}, config=config)
+
+    with pytest.raises(UnboundLocalError, match="resume_is_map"):
+        app.invoke(Command(resume=None), config=config)
+
+
+@pytest.mark.parametrize("status", ["approved", "changes_requested"])
+def test_a_bare_status_string_is_accepted(run_graph, make_profile, status):
+    """The graph's documented resume contract allows a bare status string as
+    well as a dict, so a valid one must still work."""
+    s = run_graph(make_profile(), status)
+    assert s["report"].governance.status.value == status
+
+
+@pytest.mark.parametrize(
+    "resume",
+    [
+        pytest.param({"status": "approved", "note": ""}, id="empty-note"),
+        pytest.param({"status": "approved", "note": "   \t "}, id="whitespace-note"),
+        pytest.param({"status": "approved"}, id="missing-note-key"),
+        pytest.param("approved", id="bare-approved-string"),
+    ],
+)
+def test_approving_a_critical_risk_without_a_note_raises(run_graph, make_profile, resume):
+    """agents/governance.py promises that "a critical risk automatically demands
+    a documented reviewer note rather than a rubber stamp". This enforces it."""
+    from wayfinder.errors import GovernanceError
+
+    profile = make_profile(constraints=Constraints(regulatory=["PCI DSS"]))
+    with pytest.raises(GovernanceError, match="CRITICAL"):
+        run_graph(profile, resume)
+
+
+def test_approving_a_critical_risk_with_a_note_succeeds(run_graph, make_profile):
+    from wayfinder.models import GovernanceStatus
+
+    profile = make_profile(constraints=Constraints(regulatory=["PCI DSS"]))
+    s = run_graph(profile, {"status": "approved", "note": "QSA engaged 2026-11-30"})
+    assert s["report"].governance.status is GovernanceStatus.APPROVED
+    assert s["report"].governance.reviewer_note == "QSA engaged 2026-11-30"
+
+
+def test_a_note_is_not_required_when_there_is_no_critical_risk(run_graph, make_profile):
+    """The rule is targeted at CRITICAL findings only. Requiring a note for
+    every approval would make it a formality people route around."""
+    from wayfinder.models import GovernanceStatus
+
+    s = run_graph(make_profile(), {"status": "approved", "note": ""})
+    assert s["report"].governance.status is GovernanceStatus.APPROVED
+
+
+def test_rejecting_a_critical_risk_does_not_require_a_note(run_graph, make_profile):
+    """Requesting changes is already a documented objection; the note rule
+    exists to stop silent approvals, not silent rejections."""
+    profile = make_profile(constraints=Constraints(regulatory=["PCI DSS"]))
+    s = run_graph(profile, {"status": "changes_requested", "note": ""})
+    assert s["report"].governance.status.value == "changes_requested"
+
+
+def test_the_reviewers_note_is_recorded_verbatim(run_graph, make_profile):
+    """The note is the audit trail. Any normalization would make the record
+    differ from what the reviewer wrote."""
+    note = "  Approved on condition X; see ticket ABC-123.  "
+    profile = make_profile(constraints=Constraints(regulatory=["PCI DSS"]))
+    s = run_graph(profile, {"status": "approved", "note": note})
+    assert s["report"].governance.reviewer_note == note
+
+
+def test_governance_status_is_a_closed_vocabulary():
+    from wayfinder.models import GovernanceStatus
+
+    assert {s.value for s in GovernanceStatus} == {"approved", "changes_requested", "pending"}
+
+
+def test_governance_decision_rejects_a_status_outside_the_vocabulary():
+    from pydantic import ValidationError
+
+    from wayfinder.models import GovernanceDecision
+
+    with pytest.raises(ValidationError):
+        GovernanceDecision(status="rubber-stamped")

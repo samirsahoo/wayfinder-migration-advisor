@@ -113,8 +113,21 @@ class CostRoiFinding(BaseModel):
     summary: str
 
 
+class GovernanceStatus(str, Enum):
+    """The closed vocabulary of governance outcomes.
+
+    ``PENDING`` is the gate's initial state only -- it is never a valid answer
+    from a reviewer, and the graph rejects it on resume. Keeping it in the enum
+    rather than dropping it means a stored pre-decision state still validates.
+    """
+
+    APPROVED = "approved"
+    CHANGES_REQUESTED = "changes_requested"
+    PENDING = "pending"
+
+
 class GovernanceDecision(BaseModel):
-    status: str  # "approved" | "changes_requested" | "pending"
+    status: GovernanceStatus
     reviewer_note: str = ""
 
 

@@ -27,6 +27,10 @@ from .report import render_markdown
 
 console = Console()
 
+# A non-interactive approval must be visibly non-interactive in the report, or
+# the artifact implies a human reviewed a CRITICAL finding when none did.
+AUTO_APPROVAL_NOTE = "auto-approved in non-interactive mode; CRITICAL risk acknowledged"
+
 
 def load_profile(path: Path) -> SystemProfile:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -47,7 +51,23 @@ def _prompt_for_decision(payload: dict) -> dict:
     ))
     raw = console.input("[bold]approve / reject[/bold] > ").strip().lower()
     status = "approved" if raw.startswith("a") else "changes_requested"
-    note = "" if status == "approved" else console.input("Reviewer note > ").strip()
+
+    if status == "approved" and payload["critical_risks"]:
+        # The graph refuses a blank note here, so asking for one is not a
+        # courtesy: without it the run would die at the gate. Loop rather than
+        # pass the blank through, so the reviewer fixes it in place.
+        console.print(
+            "[yellow]This roadmap carries a CRITICAL risk. Approving it requires a "
+            "reviewer note for the audit trail.[/yellow]"
+        )
+        note = ""
+        while not note:
+            note = console.input("Reviewer note (required) > ").strip()
+    elif status == "approved":
+        note = ""
+    else:
+        note = console.input("Reviewer note > ").strip()
+
     return {"status": status, "note": note}
 
 
@@ -69,8 +89,8 @@ def run_command(args: argparse.Namespace) -> int:
         console.print("[red]Graph finished without reaching the governance gate -- unexpected.[/red]")
         return 1
 
-    if args.auto_approve:
-        decision = {"status": "approved", "note": ""}
+    if args.auto_approve or args.approve_note:
+        decision = {"status": "approved", "note": args.approve_note or AUTO_APPROVAL_NOTE}
     elif args.reject:
         decision = {"status": "changes_requested", "note": args.reject}
     else:
@@ -106,8 +126,12 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser = sub.add_parser("run", help="Run the advisory graph against a SystemProfile YAML file")
     run_parser.add_argument("profile", help="Path to a SystemProfile YAML file")
     run_parser.add_argument("--out", help="Write the Markdown report to this path instead of stdout")
-    run_parser.add_argument("--auto-approve", action="store_true", help="Skip the interactive gate; approve automatically")
-    run_parser.add_argument("--reject", metavar="NOTE", help="Skip the interactive gate; request changes with NOTE")
+
+    # Mutually exclusive: passing two decisions used to silently honour one.
+    decision = run_parser.add_mutually_exclusive_group()
+    decision.add_argument("--auto-approve", action="store_true", help="Skip the interactive gate; approve automatically, recording an explicit auto-approval note")
+    decision.add_argument("--approve-note", metavar="NOTE", help="Skip the interactive gate; approve with NOTE as the reviewer note")
+    decision.add_argument("--reject", metavar="NOTE", help="Skip the interactive gate; request changes with NOTE")
     run_parser.add_argument("--thread-id", help="Reuse a specific LangGraph thread id (advanced)")
     run_parser.set_defaults(func=run_command)
 

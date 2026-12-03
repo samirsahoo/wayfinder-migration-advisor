@@ -22,7 +22,10 @@ from wayfinder.models import SystemProfile
 # would require making `tests/` a package.
 EXAMPLES_DIR = Path(__file__).parent.parent / "examples"
 
-APPROVE = {"status": "approved", "note": ""}
+# Both shipped example profiles carry a CRITICAL risk (PCI DSS), and the
+# governance gate now refuses to approve one without a documented reviewer
+# note. Tests that only need a successful approval supply one here.
+APPROVE = {"status": "approved", "note": "test reviewer: CRITICAL risk reviewed and accepted"}
 
 
 def load_profile(path: Path) -> SystemProfile:

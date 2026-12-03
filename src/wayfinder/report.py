@@ -36,7 +36,10 @@ def render_markdown(
     w("")
     w(f"> {report.executive_summary}")
     w("")
-    w(f"**Governance status:** `{report.governance.status}`" + (
+    # `.value` is not optional: on Python 3.12+ an f-string over a (str, Enum)
+    # renders `GovernanceStatus.APPROVED`, not `approved`. Every enum in this
+    # file goes through `.value` for that reason.
+    w(f"**Governance status:** `{report.governance.status.value}`" + (
         f" -- _{report.governance.reviewer_note}_" if report.governance.reviewer_note else ""
     ))
     w("")

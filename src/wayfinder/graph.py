@@ -25,6 +25,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from .errors import GovernanceError
 from .agents import cloud_architecture, cost_roi, discovery as discovery_agent, governance, risk_compliance
 from .llm import Narrator, get_narrator
 from .models import (
@@ -36,6 +37,7 @@ from .models import (
     CurrentStack,
     DiscoveryFinding,
     GovernanceDecision,
+    GovernanceStatus,
     MigrationPattern,
     MigrationPhase,
     RiskComplianceFinding,
@@ -68,9 +70,12 @@ _ALLOWED_MODELS = [
     CostRoiFinding,
     CostTier,
     GovernanceDecision,
+    GovernanceStatus,
     MigrationPhase,
     AdvisoryReport,
 ]
+
+_STATUS_VALUES = ", ".join(repr(s.value) for s in GovernanceStatus if s is not GovernanceStatus.PENDING)
 
 _CHECKPOINT_SERDE = JsonPlusSerializer(allowed_msgpack_modules=_ALLOWED_MODELS)
 
@@ -119,15 +124,7 @@ def _make_nodes(narrator: Narrator):
             "prompt": "Approve this migration roadmap for release? Respond 'approved' or 'changes_requested'.",
         }
         decision = interrupt(payload)
-
-        if isinstance(decision, dict):
-            status = decision.get("status", "approved")
-            note = decision.get("note", "")
-        else:
-            status = str(decision)
-            note = ""
-
-        human_decision = GovernanceDecision(status=status, reviewer_note=note)
+        human_decision = _validate_decision(decision, state["risk"])
         report = governance.run(
             profile=state["profile"],
             discovery=state["discovery"],
@@ -139,6 +136,58 @@ def _make_nodes(narrator: Narrator):
         return {"report": report}
 
     return discovery_node, architecture_node, risk_node, escalation_node, cost_node, governance_node
+
+
+def _validate_decision(decision, risk: RiskComplianceFinding) -> GovernanceDecision:
+    """Turn a raw ``Command(resume=...)`` payload into a validated decision.
+
+    Fails closed. There is deliberately **no default status**: the previous
+    ``decision.get("status", "approved")`` meant a malformed payload produced a
+    report stamped ``approved`` that no human had agreed to, which is the exact
+    failure the gate exists to prevent.
+
+    Accepts either a mapping with ``status`` and optional ``note``, or a bare
+    status string, which is the contract the CLI and the README describe.
+    """
+
+    if isinstance(decision, dict):
+        if "status" not in decision:
+            raise GovernanceError(
+                "governance decision has no 'status': refusing to assume an outcome. "
+                f"Expected one of {_STATUS_VALUES}."
+            )
+        raw_status = decision["status"]
+        note = decision.get("note", "") or ""
+    elif isinstance(decision, str):
+        raw_status, note = decision, ""
+    else:
+        raise GovernanceError(
+            f"governance decision must be a mapping or a status string, got "
+            f"{type(decision).__name__}."
+        )
+
+    try:
+        status = GovernanceStatus(raw_status)
+    except ValueError:
+        raise GovernanceError(
+            f"unrecognised governance status {raw_status!r}; expected one of {_STATUS_VALUES}."
+        ) from None
+
+    if status is GovernanceStatus.PENDING:
+        raise GovernanceError(
+            "'pending' is the gate's initial state, not a reviewer's answer: "
+            "the roadmap cannot be finalized without an explicit approve or "
+            "changes_requested decision."
+        )
+
+    if status is GovernanceStatus.APPROVED and risk.has_critical and not note.strip():
+        critical = [r.id for r in risk.risks if r.severity is RiskSeverity.CRITICAL]
+        raise GovernanceError(
+            "approving a roadmap that carries a CRITICAL risk requires a documented "
+            f"reviewer note; none was given. Critical findings: {', '.join(critical)}."
+        )
+
+    return GovernanceDecision(status=status, reviewer_note=note)
 
 
 def _route_after_risk(state: GraphState) -> str:
