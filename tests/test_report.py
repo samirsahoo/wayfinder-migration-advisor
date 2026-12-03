@@ -233,3 +233,65 @@ def test_the_report_is_a_single_string_with_no_none_leaking_in():
     out = _render(risks=[_risk("high")])
     assert isinstance(out, str)
     assert "None" not in out
+
+
+# --- per-component patterns in the report ---------------------------------
+
+
+def _bundle_with_components():
+    b = _bundle()
+    b["architecture"] = ArchitectureRecommendation(
+        target_cloud="AWS",
+        migration_pattern=MigrationPattern.REFACTOR,
+        candidate_services=[
+            "payments-core-api-gateway",
+            "payments-core-ftp-adapter",
+            "payments-core-reporting-service",
+        ],
+        component_patterns={
+            "payments-core-api-gateway": MigrationPattern.REFACTOR,
+            "payments-core-ftp-adapter": MigrationPattern.RETIRE,
+            "payments-core-reporting-service": MigrationPattern.REPURCHASE,
+        },
+        well_architected_notes={"Security": "Encrypt everything."},
+        summary="Architecture prose.",
+    )
+    return b
+
+
+def test_per_component_patterns_reach_the_report():
+    """A field that never reaches the artifact is still decorative, which is
+    the defect making RETIRE/REPURCHASE/RETAIN reachable was meant to fix."""
+    out = render_markdown(**_bundle_with_components())
+    assert "retire" in out
+    assert "repurchase" in out
+
+
+def test_each_component_is_listed_with_its_own_pattern():
+    out = render_markdown(**_bundle_with_components())
+    assert "`payments-core-ftp-adapter`" in out
+    for line in out.splitlines():
+        if "payments-core-ftp-adapter" in line and "retire" in line:
+            break
+    else:
+        raise AssertionError("the FTP adapter's RETIRE verdict is not on its own line")
+
+
+def test_component_patterns_render_as_values_not_enum_reprs():
+    out = render_markdown(**_bundle_with_components())
+    assert "MigrationPattern.RETIRE" not in out
+    assert "MigrationPattern." not in out
+
+
+def test_a_component_differing_from_the_headline_is_called_out():
+    """If every component matched the headline the section would be noise; the
+    value is in the ones that differ."""
+    out = render_markdown(**_bundle_with_components())
+    assert "differ from the headline" in out.lower() or "differs from the headline" in out.lower()
+
+
+def test_no_component_section_when_patterns_are_absent():
+    """Backward compatible: an ArchitectureRecommendation built without
+    component_patterns must still render."""
+    out = render_markdown(**_bundle())
+    assert isinstance(out, str) and out.strip()

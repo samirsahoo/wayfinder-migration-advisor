@@ -72,6 +72,24 @@ def render_markdown(
     for s in architecture.candidate_services:
         w(f"- `{s}`")
     w("")
+
+    # Only worth a section when some component disagrees with the headline: a
+    # table in which every row repeats the headline pattern is noise a reader
+    # learns to skip.
+    divergent = {
+        component: pattern
+        for component, pattern in architecture.component_patterns.items()
+        if pattern is not architecture.migration_pattern
+    }
+    if divergent:
+        w(
+            f"Components whose recommended pattern differs from the headline "
+            f"({architecture.migration_pattern.value}):"
+        )
+        w("")
+        for component, pattern in divergent.items():
+            w(f"- `{component}` -- **{pattern.value}**")
+        w("")
     w("Well-Architected pillar notes:")
     for pillar, note in architecture.well_architected_notes.items():
         w(f"- **{pillar}:** {note}")

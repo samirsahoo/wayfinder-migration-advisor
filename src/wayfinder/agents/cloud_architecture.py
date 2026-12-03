@@ -46,6 +46,66 @@ def _decompose_services(profile: SystemProfile) -> list[str]:
     return candidates
 
 
+#: Integration channels whose adapter should not survive the migration at all.
+#:
+#: Deliberately narrower than discovery's TIGHTLY_COUPLED_INTEGRATIONS, which
+#: also holds "mq series" and "soap". Recommending the retirement of MQ Series
+#: on a trading platform -- its messaging backbone -- is a recommendation a
+#: reviewer rejects on sight, and one obviously wrong line costs the reader's
+#: trust in every other line. These two are file-transfer and RPC channels that
+#: a cloud-native target replaces outright.
+RETIREABLE_CHANNELS = ("ftp", "corba")
+
+#: Capabilities cheaper bought than rewritten. Matched against the component's
+#: ROLE suffix only, never the base slug: component names are derived from the
+#: system name, so matching the slug would class every component of a system
+#: called "Internal Reporting Tool" as REPURCHASE, including its API gateway.
+COMMODITY_CAPABILITIES = ("reporting", "notification", "scheduling", "document")
+
+#: Role suffixes the decomposer emits. Everything after the base slug.
+_ROLE_SUFFIXES = ("-api-gateway", "-domain-service", "-read-replica-service", "-adapter", "-service")
+
+
+def _component_role(component: str, base: str) -> str:
+    """The component's role, with the system-derived base slug removed."""
+    if base and component.startswith(f"{base}-"):
+        return component[len(base) + 1 :]
+    return component
+
+
+def _assign_component_pattern(
+    component: str,
+    headline: MigrationPattern,
+    profile: SystemProfile,
+) -> MigrationPattern:
+    """Pick a migration pattern for one component.
+
+    This is what makes RETIRE, REPURCHASE and RETAIN reachable: the headline
+    `_choose_pattern` can only ever return REPLATFORM, REFACTOR or REHOST, so
+    without per-component assignment half the "6 R's" vocabulary was decorative.
+
+    Matching is on the component's role, not on the whole name, so a system
+    whose own name contains a commodity word does not classify itself.
+    """
+    role = _component_role(component, _slugify(profile.name))
+
+    if role.endswith("-adapter"):
+        channel = role[: -len("-adapter")]
+        if channel in RETIREABLE_CHANNELS:
+            return MigrationPattern.RETIRE
+
+    if role.startswith("residency-pinned"):
+        # Pinned to a jurisdiction by a declared constraint: moving it is the
+        # thing the constraint forbids.
+        return MigrationPattern.RETAIN
+
+    for capability in COMMODITY_CAPABILITIES:
+        if role.startswith(capability):
+            return MigrationPattern.REPURCHASE
+
+    return headline
+
+
 def _well_architected_notes(profile: SystemProfile, pattern: MigrationPattern) -> dict[str, str]:
     notes = {
         "Operational Excellence": "Introduce IaC (Terraform) and CI/CD from day one of the migration, not after.",
@@ -93,6 +153,9 @@ def run(profile: SystemProfile, discovery: DiscoveryFinding, narrator: Narrator)
         target_cloud=target_cloud,
         migration_pattern=pattern,
         candidate_services=services,
+        component_patterns={
+            service: _assign_component_pattern(service, pattern, profile) for service in services
+        },
         well_architected_notes=notes,
         summary=summary,
     )

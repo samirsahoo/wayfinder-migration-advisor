@@ -102,6 +102,10 @@ class ArchitectureRecommendation(BaseModel):
     target_cloud: str
     migration_pattern: MigrationPattern
     candidate_services: list[str]
+    #: Per-component pattern. `migration_pattern` above is the headline verdict
+    #: for the system; this is where RETIRE, REPURCHASE and RETAIN become
+    #: reachable, since the headline heuristic can only produce the other three.
+    component_patterns: dict[str, MigrationPattern] = Field(default_factory=dict)
     well_architected_notes: dict[str, str]
     summary: str
 

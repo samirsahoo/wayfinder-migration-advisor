@@ -164,3 +164,128 @@ def test_a_blank_system_name_still_produces_usable_service_names(make_profile, n
     p = make_profile(name="   ", current_stack=CurrentStack(integration=[]))
     rec = cloud_architecture.run(p, _discovery(80), narrator)
     assert rec.candidate_services == ["system-api-gateway", "system-domain-service"]
+
+
+# --- per-component patterns -----------------------------------------------
+#
+# Before this, _choose_pattern could only return REPLATFORM, REFACTOR or
+# REHOST: three of the six R's were unreachable, so a third of the controlled
+# vocabulary was decorative. These rules make RETIRE, REPURCHASE and RETAIN
+# reachable without touching the headline pattern.
+
+
+def _assign(component: str, headline=MigrationPattern.REFACTOR, profile=None):
+    from wayfinder.agents.cloud_architecture import _assign_component_pattern
+    from wayfinder.models import SystemProfile
+
+    return _assign_component_pattern(component, headline, profile or SystemProfile(name="X"))
+
+
+@pytest.mark.parametrize("component", ["x-ftp-adapter", "x-corba-adapter"])
+def test_obsolete_channel_adapters_are_retired(component):
+    """An FTP or CORBA channel should not survive the migration at all, so the
+    adapter is a thing to delete rather than a thing to rebuild."""
+    assert _assign(component) is MigrationPattern.RETIRE
+
+
+@pytest.mark.parametrize("component", ["x-mq-series-adapter", "x-soap-adapter"])
+def test_messaging_and_soap_adapters_are_not_retired(component):
+    """Deliberately NOT retired, though both are in
+    TIGHTLY_COUPLED_INTEGRATIONS. Recommending the retirement of MQ Series on a
+    trading platform -- its messaging backbone -- is a recommendation a reviewer
+    rejects on sight, and one obviously wrong line costs the reader's trust in
+    the other forty. Spec 12.1."""
+    assert _assign(component) is MigrationPattern.REFACTOR
+
+
+@pytest.mark.parametrize(
+    "component",
+    ["x-reporting-service", "x-notification-service", "x-scheduling-service", "x-document-service"],
+)
+def test_commodity_capabilities_are_repurchased(component):
+    """Build-versus-buy: a commodity capability is cheaper bought than
+    rewritten, and saying so is the point of having REPURCHASE in the
+    vocabulary."""
+    assert _assign(component) is MigrationPattern.REPURCHASE
+
+
+@pytest.mark.parametrize(
+    "system_name,component",
+    [
+        ("Internal Reporting Tool", "internal-reporting-tool-api-gateway"),
+        ("Internal Reporting Tool", "internal-reporting-tool-domain-service"),
+        ("Notification Hub", "notification-hub-api-gateway"),
+        ("Document Store", "document-store-domain-service"),
+        ("Scheduling Engine", "scheduling-engine-api-gateway"),
+    ],
+)
+def test_the_commodity_rule_does_not_match_the_system_slug(system_name, component):
+    """Spec 12.4. Component names are derived from the SYSTEM name, so matching
+    the raw slug would class every component of a system called "Internal
+    Reporting Tool" as REPURCHASE -- including its own API gateway. Matching is
+    on the role, with the system slug stripped first."""
+    from wayfinder.models import SystemProfile
+
+    assert (
+        _assign(component, MigrationPattern.REFACTOR, SystemProfile(name=system_name))
+        is MigrationPattern.REFACTOR
+    )
+
+
+def test_a_commodity_component_inside_a_differently_named_system_is_repurchased():
+    """The other half of the rule: once the slug is stripped, a genuinely
+    commodity role still matches."""
+    from wayfinder.models import SystemProfile
+
+    assert (
+        _assign(
+            "payments-core-reporting-service",
+            MigrationPattern.REFACTOR,
+            SystemProfile(name="Payments Core"),
+        )
+        is MigrationPattern.REPURCHASE
+    )
+
+
+def test_a_residency_pinned_component_is_retained():
+    """Spec 13.3: proved here against a synthetic component rather than a real
+    profile, because emitting one would move trading's candidate-service count,
+    a Stage A golden. RETAIN becomes reachable from real input in Stage B."""
+    assert _assign("x-residency-pinned-data-service") is MigrationPattern.RETAIN
+
+
+@pytest.mark.parametrize(
+    "component", ["x-api-gateway", "x-domain-service", "x-read-replica-service", "x-rest-adapter"]
+)
+def test_everything_else_inherits_the_headline_pattern(component):
+    assert _assign(component, MigrationPattern.REHOST) is MigrationPattern.REHOST
+    assert _assign(component, MigrationPattern.REPLATFORM) is MigrationPattern.REPLATFORM
+
+
+def test_all_six_patterns_are_now_reachable():
+    """The point of the task: the controlled vocabulary is no longer
+    two-thirds decorative."""
+    reachable = {
+        _assign("x-api-gateway", MigrationPattern.REHOST),
+        _assign("x-api-gateway", MigrationPattern.REPLATFORM),
+        _assign("x-api-gateway", MigrationPattern.REFACTOR),
+        _assign("x-ftp-adapter"),
+        _assign("x-reporting-service"),
+        _assign("x-residency-pinned-data-service"),
+    }
+    assert reachable == set(MigrationPattern)
+
+
+def test_component_patterns_covers_exactly_the_candidate_services(make_profile, narrator):
+    p = make_profile(current_stack=CurrentStack(integration=["SOAP", "FTP"]))
+    rec = cloud_architecture.run(p, _discovery(80), narrator)
+    assert set(rec.component_patterns) == set(rec.candidate_services)
+
+
+def test_the_headline_pattern_is_unchanged_by_component_assignment(make_profile, narrator):
+    """Stage A may not move a documented number: the headline pattern and the
+    candidate-service count both stay as they were."""
+    p = make_profile(current_stack=CurrentStack(integration=["FTP"]))
+    rec = cloud_architecture.run(p, _discovery(80), narrator)
+    assert rec.migration_pattern is MigrationPattern.REPLATFORM
+    assert rec.component_patterns[f"reference-system-ftp-adapter"] is MigrationPattern.RETIRE
