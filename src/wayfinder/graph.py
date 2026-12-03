@@ -51,25 +51,28 @@ from .models import (
 # allow-listed -- this is exactly that allow-list, kept next to the models
 # it covers so a new model added to models.py and forgotten here fails loudly
 # in tests rather than silently warning at runtime.
-_CHECKPOINT_SERDE = JsonPlusSerializer(
-    allowed_msgpack_modules=[
-        SystemProfile,
-        CurrentStack,
-        Scale,
-        Constraints,
-        DiscoveryFinding,
-        ArchitectureRecommendation,
-        MigrationPattern,
-        RiskFinding,
-        RiskSeverity,
-        RiskComplianceFinding,
-        CostRoiFinding,
-        CostTier,
-        GovernanceDecision,
-        MigrationPhase,
-        AdvisoryReport,
-    ]
-)
+# Kept as a module-level name rather than inlined into the serializer call so a
+# test can read it back: langgraph exposes the list only as a private attribute,
+# so this is the stable interface for asserting the list is complete.
+_ALLOWED_MODELS = [
+    SystemProfile,
+    CurrentStack,
+    Scale,
+    Constraints,
+    DiscoveryFinding,
+    ArchitectureRecommendation,
+    MigrationPattern,
+    RiskFinding,
+    RiskSeverity,
+    RiskComplianceFinding,
+    CostRoiFinding,
+    CostTier,
+    GovernanceDecision,
+    MigrationPhase,
+    AdvisoryReport,
+]
+
+_CHECKPOINT_SERDE = JsonPlusSerializer(allowed_msgpack_modules=_ALLOWED_MODELS)
 
 
 class GraphState(TypedDict, total=False):

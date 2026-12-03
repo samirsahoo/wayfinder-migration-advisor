@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,8 +7,8 @@ name = "wayfinder"
 version = "0.1.0"
 description = "An agentic AI advisor for cloud migration and digital transformation planning."
 readme = "README.md"
-requires-python = ">=3.10"
-license = { text = "MIT" }
+requires-python = ">=3.12"
+license = "MIT"
 authors = [{ name = "Samir Kumar Sahoo" }]
 dependencies = [
     "langgraph>=1.0,<2.0",
@@ -26,3 +26,11 @@ wayfinder = "wayfinder.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+# A type missing from graph.py's checkpointer allow-list surfaces as a warning,
+# not an error, so an unraised warning would hide it. langsmith's own
+# DeprecationWarnings are not ours and are left alone.
+filterwarnings = ["error::UserWarning"]
