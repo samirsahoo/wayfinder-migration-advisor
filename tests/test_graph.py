@@ -15,7 +15,16 @@ from pathlib import Path
 import pytest
 import yaml
 
-from wayfinder.models import Constraints, CurrentStack, Scale, SystemProfile
+from wayfinder.errors import GovernanceError
+from wayfinder.models import (
+    Constraints,
+    CurrentStack,
+    RiskComplianceFinding,
+    RiskFinding,
+    RiskSeverity,
+    Scale,
+    SystemProfile,
+)
 
 # Both shipped example profiles carry a CRITICAL risk (PCI DSS), and the
 # governance gate now refuses to approve one without a documented reviewer
@@ -553,3 +562,64 @@ def test_the_raw_score_and_floor_flag_are_recorded(run_graph, make_profile, trad
     assert trading["discovery"].readiness_score == 5
     assert trading["discovery"].raw_score == -14
     assert trading["discovery"].score_floored is True
+
+
+# --- review minors 4 and 5: what counts as a reviewer note ---------------
+
+
+def _critical_risk() -> RiskComplianceFinding:
+    """A finding carrying one CRITICAL risk, which is what makes the note
+    mandatory."""
+    return RiskComplianceFinding(
+        risks=[
+            RiskFinding(
+                id="REG-01",
+                description="[PCI DSS] cardholder data in scope",
+                severity=RiskSeverity.CRITICAL,
+                mitigation="tokenize",
+            )
+        ],
+        summary="",
+    )
+
+
+def _validate(decision):
+    from wayfinder.graph import _validate_decision
+
+    return _validate_decision(decision, _critical_risk())
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "\u200b",
+        "\u200b\u200c\u200d",
+        "\ufeff",
+        "\u00a0",
+        "\u3000",
+        " \u200b \t ",
+    ],
+    ids=["zwsp", "zwsp-zwnj-zwj", "bom", "nbsp", "ideographic", "mixed"],
+)
+def test_an_invisible_reviewer_note_is_refused_on_a_critical_risk(note):
+    """`note.strip()` does not remove a zero-width space, so a CRITICAL
+    roadmap could be approved with an audit record that renders as nothing --
+    worse than a blank one, because it looks filled in."""
+    with pytest.raises(GovernanceError):
+        _validate({"status": "approved", "note": note})
+
+
+@pytest.mark.parametrize("note", [123, 0, None, [], {}, 1.5])
+def test_a_non_string_note_raises_governance_error_not_attribute_error(note):
+    """It called `.strip()` on whatever was supplied, so a programmatic caller
+    passing an int got an AttributeError straight through the CLI's
+    `except GovernanceError`."""
+    with pytest.raises(GovernanceError):
+        _validate({"status": "approved", "note": note})
+
+
+@pytest.mark.parametrize("note", [".", "ok", "QSA engaged", "see ticket RISK-41"])
+def test_a_short_but_visible_note_is_accepted(note):
+    """The rule is "a human wrote something", not "a human wrote enough". A
+    length minimum would be a judgement the tool has no basis for."""
+    assert _validate({"status": "approved", "note": note}).reviewer_note == note

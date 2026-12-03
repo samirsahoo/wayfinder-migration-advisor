@@ -87,10 +87,25 @@ def _identify_database(declared: str) -> tuple[Optional[str], Optional[str]]:
     """Return ``(product, version)`` parsed from the free-text database field."""
     text = (declared or "").casefold()
     for product, keyword, version_pattern in _PRODUCTS:
-        if keyword in text:
-            match = re.search(version_pattern, text)
-            version = match.group(1).replace(" ", "") if match else None
-            return product, version
+        index = text.find(keyword)
+        if index == -1:
+            continue
+        # The version must sit IMMEDIATELY after the product keyword, not
+        # merely somewhere after it. Searching the whole string -- or even the
+        # remainder -- read an operating-system version as the database
+        # version: "SQL Server on Windows Server 2012" reported "SQL Server
+        # 2012 is past vendor end of support (ended 2022-07-12; support dates
+        # verified 2026-12-03)". A false fact carrying a verification date is
+        # worse than silence, by this module's own stated standard, so an
+        # unclear string yields no version and the report says "not assessed".
+        remainder = text[index + len(keyword) :]
+        # Consume the tail of the product word itself ("postgres" matches
+        # "postgresql", leaving "ql"), then only noise words.
+        remainder = re.sub(r"^[a-z]*", "", remainder, count=1)
+        remainder = re.sub(r"^(?:\s|[-_,:/()]|database|db|server|version|ver|v)*", "", remainder)
+        match = re.match(version_pattern, remainder)
+        version = match.group(1).replace(" ", "") if match else None
+        return product, version
     return None, None
 
 
@@ -149,14 +164,39 @@ def _choose_mechanism(profile: SystemProfile, volume: VolumeClass) -> MigrationM
     return MigrationMechanism.DUMP_RESTORE
 
 
-def _assess_reversibility(mechanism: MigrationMechanism, volume: VolumeClass) -> bool:
-    """Can the cutover be undone after the fact?
+def _assess_reversibility(
+    mechanism: MigrationMechanism,
+    volume: VolumeClass,
+    restrictive_window: bool = False,
+) -> bool:
+    """Can the cutover be undone inside the cutover window?
 
-    A bulk reload of an extra-large dataset cannot be re-run inside a cutover
-    window, so rollback is not real. Saying otherwise would be the worst kind of
-    wrong in a migration plan: a rollback the team believes in and does not have.
+    Saying yes when the answer is no is the worst kind of wrong in a migration
+    plan: a rollback the team believes in and does not have.
+
+    This used to test `(DUMP_RESTORE, XL)` only -- a pair `_choose_mechanism`
+    can never produce, because it routes every L and XL volume to CDC before
+    DUMP_RESTORE is reachable. The result was that no real profile could ever
+    be reported as irreversible, while the report carried a warning block for
+    that case and the roadmap-review skill told a human to look for it.
+
+    Reversibility is a property of how much data has to move back and how long
+    the window is, not of the mechanism alone:
+
+    - A bulk reload of an L or XL dataset cannot be re-run inside a window.
+    - CDC at XL volume under a restrictive window cannot be unwound in time
+      either: the replica has to be rebuilt, and the window does not allow it.
+    - Dual-write keeps the source authoritative, so cutting back is real.
     """
-    if mechanism is MigrationMechanism.DUMP_RESTORE and volume is VolumeClass.XL:
+    if mechanism is MigrationMechanism.DUAL_WRITE:
+        return True
+    if mechanism is MigrationMechanism.DUMP_RESTORE and volume in (VolumeClass.L, VolumeClass.XL):
+        return False
+    if (
+        mechanism is MigrationMechanism.CDC_REPLICATION
+        and volume is VolumeClass.XL
+        and restrictive_window
+    ):
         return False
     return True
 
@@ -167,7 +207,9 @@ def run(profile: SystemProfile, narrator: Narrator) -> DataMigrationFinding:
     eol_date = _check_end_of_support(product, version)
     volume = _classify_volume(profile.scale.daily_transactions)
     mechanism = _choose_mechanism(profile, volume)
-    reversible = _assess_reversibility(mechanism, volume)
+    reversible = _assess_reversibility(
+        mechanism, volume, _is_restrictive_window(profile.constraints.change_window)
+    )
 
     brief_lines = [
         f"- current data store: {declared or 'not declared'}",
@@ -184,6 +226,15 @@ def run(profile: SystemProfile, narrator: Narrator) -> DataMigrationFinding:
         brief_lines.append(
             "- the declared data store was not recognised, so its support status was not assessed"
         )
+    elif version is None:
+        # A known product with no version used to produce no line at all, so a
+        # reader saw only volume and mechanism and concluded support had been
+        # checked and was fine. "Not assessed" and "supported" must never look
+        # the same, which is the rule risk_compliance states for regulations.
+        brief_lines.append(
+            f"- {product} was recognised but no version was declared, so its support "
+            "status was not assessed: state the version to get a dated answer"
+        )
     if not reversible:
         brief_lines.append(
             "- this mechanism at this volume is NOT reversible inside a cutover window: "
@@ -195,7 +246,7 @@ def run(profile: SystemProfile, narrator: Narrator) -> DataMigrationFinding:
     return DataMigrationFinding(
         database_product=product or "unrecognised",
         database_version=version,
-        version_recognised=product is not None,
+        version_recognised=version is not None,
         end_of_support=eol_date is not None,
         end_of_support_date=eol_date,
         eol_verified_on=EOL_VERIFIED_ON,

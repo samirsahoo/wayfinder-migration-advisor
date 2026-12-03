@@ -117,8 +117,10 @@ def test_the_assessment_skill_documents_the_real_exit_codes():
     from wayfinder import cli
 
     text = _run_assessment_text()
-    for code in (cli.EXIT_BAD_PROFILE, cli.EXIT_NO_TTY, cli.EXIT_GOVERNANCE):
-        assert str(code) in text, f"exit code {code} is not documented"
+    # `str(code) in text` passed on any prose containing a digit. The codes are
+    # documented in a table, so match the table cell, as test_examples does.
+    for code in (cli.EXIT_OK, cli.EXIT_BAD_PROFILE, cli.EXIT_NO_TTY, cli.EXIT_GOVERNANCE):
+        assert f"| {code} |" in text, f"exit code {code} is not in the skill's table"
 
 
 def test_the_regulation_skill_points_at_the_real_knowledge_base():

@@ -114,3 +114,60 @@ delete it rather than keep shipping a number nobody should use.
   declares 3.12 and 3.14; only 3.14.2 exists on the development machine and
   nothing has been pushed, so CI has not run. The README says so. First push is
   the first real test of the declared floor.
+
+---
+
+## Added after Stage A's final review
+
+### B4. Nothing ties a reviewer's approval to the roadmap they saw — highest value
+
+The two-step agent workflow is: run with no decision flag (exit 3, panel
+printed), show the human, then run again with `--approve-note`. Because
+`MemorySaver` is in-process, the second run **re-runs the graph from the
+profile** rather than resuming the paused one.
+
+The analysis is deterministic, so the numbers match — *provided the YAML has not
+changed between the two commands*. Nothing detects that it has. No profile
+fingerprint and no thread id appears in the report, so a reviewer's note can be
+recorded against a different roadmap than the one they read, with nothing
+printed to say so.
+
+This is the same class of failure as the fail-open gate fixed at the end of
+Stage A: an audit record that looks real and is not. Fix: hash the validated
+`SystemProfile`, include the hash in the gate payload and in the report, and
+have `--approve-note`/`--reject` optionally take the expected hash and refuse a
+mismatch. The format decision (what to hash, how to present it) is why this is
+a Stage B feature rather than a Stage A fix.
+
+### B5. `REPURCHASE` and `RETAIN` need a decomposer that emits their components
+
+Spec 12.4 calls for `_decompose_services` to emit a commodity-capability
+component and a residency-pinned component deliberately. It does not. Both
+patterns are therefore reachable only when a declared *integration channel*
+happens to be named for a commodity capability or for residency pinning — an
+input a real profile is unlikely to contain.
+
+`_assign_component_pattern`'s docstring now states this limitation exactly, and
+says not to read a report's silence on `REPURCHASE` as "nothing worth buying".
+Stage B owns the decomposer change. When it lands, tighten
+`test_all_six_patterns_are_now_reachable` to drive every pattern through
+`run()` rather than through hand-written component strings.
+
+### B6. Smaller items the review surfaced, deferred deliberately
+
+- **CI has no Windows runner.** The cp1252 fix, `_make_stdout_resilient` and all
+  path handling target Windows, the stated development platform, and none of it
+  is exercised there. A cost call for the owner.
+- **`scale.users` is read by no agent.** It is in all three examples and in the
+  authoring skill's full-shape YAML, but not in that skill's "what each field
+  drives" table, so an author cannot tell it is inert. Wire it in or document it
+  as reserved.
+- **`wayfinder-roadmap-review` says "three score thresholds plus one
+  override".** `_choose_pattern` has two thresholds (75, 45), the override and
+  the default.
+- **Several `test_skills.py` assertions are keyword-presence lint**
+  (`assert "never" in text or "do not" in text`) rather than claim-checking.
+  Harmless, but not what their names imply.
+- **`_make_stdout_resilient` mutates the process's stdout/stderr error handler
+  globally.** Fine for a CLI; worth knowing for any embedder calling `main()`
+  in-process.

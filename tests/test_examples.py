@@ -224,9 +224,48 @@ def test_the_readme_quotes_the_real_values(run_graph, example, score, pattern, t
     assert s["cost"].cost_tier.value == tier
     assert s["escalated"] is escalates
 
+    # Anchored to the whole README line, not to loose substrings.
+    #
+    # The previous version asserted `f"{score}/100" in body` and
+    # `f"{tier}," in body`. A mutation proved that vacuous: "L," is a substring
+    # of the trading line's "XL,", so every tier satisfied itself from any
+    # line; "82/100" matched anywhere in the file; and the pattern and the
+    # escalation verdict were never compared to the README at all. Rewriting
+    # the retail line to the triple-wrong "82/100, REHOST, single-cloud, XL,
+    # CRITICAL -> does NOT escalate" still passed. The real "retail is L not S"
+    # error this test claimed to pin would also have passed, because "S,"
+    # appears on the third example's line.
+    import re
+
+    escalation = "escalates" if escalates else "does NOT escalate"
+    line = re.compile(
+        "^# "
+        + re.escape(f"{score}/100")
+        + ".*?, "
+        + re.escape(pattern)
+        + ",.*?, "
+        + re.escape(tier)
+        + ", .*?"
+        + re.escape(escalation)
+        + "$",
+        re.M,
+    )
+    assert line.search(_readme()), (
+        f"the README has no example line reading "
+        f"'{score}/100 ... {pattern} ... {tier} ... {escalation}'"
+    )
+
+
+def test_the_readme_example_lines_are_not_satisfied_by_a_wrong_tier():
+    """Guards the guard: proves the anchoring actually discriminates, so this
+    test cannot quietly revert to a substring match."""
+    import re
+
     body = _readme()
-    assert f"{score}/100" in body
-    assert f"{tier}," in body
+    # "L," must not be found by a pattern looking for tier "S" on the retail
+    # line, which is what the loose version did.
+    wrong = re.compile("^# " + re.escape("82/100") + ".*?, replatform,.*?, S, ", re.M)
+    assert not wrong.search(body), "the README's retail line claims tier S; it is L"
 
 
 def test_the_readme_does_not_claim_the_pause_survives_a_restart():
@@ -312,3 +351,57 @@ def test_the_readme_regulation_count_matches_the_knowledge_base():
     from wayfinder.agents.risk_compliance import REGULATION_KNOWLEDGE_BASE
 
     assert f"covers {len(REGULATION_KNOWLEDGE_BASE)} regimes" in _readme()
+
+
+def test_the_readme_agent_count_matches_the_graph():
+    """The README said "five specialized agents" eight lines above its own
+    Mermaid diagram showing eight. Counted from the graph, not from prose."""
+    from wayfinder.graph import _make_nodes
+    from wayfinder.llm import MockNarrator
+
+    nodes = _make_nodes(MockNarrator())
+    # Every node is an agent except the escalation step, which is routing.
+    agents = [name for name in nodes if name != "escalation"]
+    words = {
+        1: "one", 2: "two", 3: "three", 4: "four", 5: "five",
+        6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten",
+    }
+    claim = f"{words[len(agents)]} specialized agents"
+    assert claim in _readme(), f"the README does not say '{claim}'"
+
+
+def test_the_readme_transcript_shows_every_agent_the_cli_prints():
+    """The quickstart transcript showed four `done` lines; the real run prints
+    seven. A transcript that does not match the program is a screenshot of
+    something that never happened."""
+    import re
+
+    from wayfinder.graph import _make_nodes
+    from wayfinder.llm import MockNarrator
+
+    body = _readme()
+    block = body.split("```", 2)[1]
+    shown = re.findall(r"^\s*done (\w+)$", block, re.M)
+    expected = [n for n in _make_nodes(MockNarrator()) if n not in ("escalation", "governance")]
+    assert shown == expected, f"README transcript shows {shown}, the CLI prints {expected}"
+
+
+def test_no_source_file_still_claims_a_cross_process_resume():
+    """The README's false restart claim was removed and pinned, but the
+    identical claim survived in graph.py's module docstring, where no test
+    looked."""
+    from pathlib import Path
+
+    src = Path(__file__).parent.parent / "src"
+    for path in src.rglob("*.py"):
+        text = path.read_text(encoding="utf-8").lower()
+        assert "completely separate process invocation" not in text, path
+        assert "survives a process restart" not in text, path
+
+
+def test_no_source_file_claims_five_agents():
+    from pathlib import Path
+
+    src = Path(__file__).parent.parent / "src"
+    for path in src.rglob("*.py"):
+        assert "Five agents" not in path.read_text(encoding="utf-8"), path

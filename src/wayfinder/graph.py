@@ -1,19 +1,26 @@
 """The Wayfinder agent graph.
 
-Five agents, wired as a LangGraph ``StateGraph``:
+Eight agents, wired as a LangGraph ``StateGraph``:
 
 ::
 
-    START -> discovery -> architecture -> risk --+--> cost -> governance -> END
-                                                   |
-                                (critical risk) -> escalation -> cost
+    START -> discovery -> architecture -> data_migration -> business_value
+          -> operating_model -> risk --+--> cost -> governance -> END
+                                       |
+                    (critical risk) -> escalation -> cost
 
 ``governance`` calls ``interrupt()`` and halts the graph until a human
 supplies an approve/request-changes decision -- this is the actual
-"agentic AI with a human in the loop" mechanic, not a diagram of one. A
-``MemorySaver`` checkpointer keeps the paused run's state so the CLI (or any
-other caller) can resume it after the human responds, potentially in a
-completely separate process invocation.
+"agentic AI with a human in the loop" mechanic, not a diagram of one.
+
+The ``MemorySaver`` checkpointer keeps the paused run's state **in this
+process**, so the pause is resumable by thread id while the process lives. It
+is NOT durable across invocations: a second ``wayfinder run`` builds a fresh
+``MemorySaver`` and re-runs the graph rather than resuming the paused one.
+Swapping in a persistent checkpointer (Postgres, Redis) is what would make
+cross-process resume real. Said explicitly because the docstring previously
+claimed the opposite ("potentially in a completely separate process
+invocation"), which is the same false claim the README carried.
 """
 
 from __future__ import annotations
@@ -190,6 +197,25 @@ def _make_nodes(narrator: Narrator):
     }
 
 
+#: Characters that occupy no visual space but survive str.strip(). A note made
+#: only of these is a blank audit record that looks filled in.
+_INVISIBLE = "\u200b\u200c\u200d\u2060\ufeff\u00a0\u3000"
+
+
+def _is_real_note(note: object) -> bool:
+    """True when `note` is a string carrying at least one visible character.
+
+    `note.strip()` alone accepted a zero-width space as a reviewer note, so a
+    CRITICAL roadmap could be approved with an audit record that renders as
+    nothing. It also raised `AttributeError` on a non-string note -- escaping
+    the CLI's `except GovernanceError` as a traceback for a programmatic
+    caller -- so the type check lives here rather than at the call site.
+    """
+    if not isinstance(note, str):
+        return False
+    return bool(note.strip(_INVISIBLE + " \t\r\n").strip())
+
+
 def _validate_decision(decision, risk: RiskComplianceFinding) -> GovernanceDecision:
     """Turn a raw ``Command(resume=...)`` payload into a validated decision.
 
@@ -232,7 +258,7 @@ def _validate_decision(decision, risk: RiskComplianceFinding) -> GovernanceDecis
             "changes_requested decision."
         )
 
-    if status is GovernanceStatus.APPROVED and risk.has_critical and not note.strip():
+    if status is GovernanceStatus.APPROVED and risk.has_critical and not _is_real_note(note):
         critical = [r.id for r in risk.risks if r.severity is RiskSeverity.CRITICAL]
         raise GovernanceError(
             "approving a roadmap that carries a CRITICAL risk requires a documented "

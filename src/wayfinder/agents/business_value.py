@@ -145,10 +145,26 @@ _KPI: dict[str, tuple[str, str]] = {
 _PUNCT = re.compile(r"[^a-z0-9\s-]+")
 
 
+def _matches(keyword: str, text: str) -> bool:
+    """Whole-word keyword match.
+
+    A bare `keyword in text` substring test claimed drivers it had not read:
+    "improve business outcomes" matched `tco` inside "out-CO-mes" and was
+    reported as a delivered COST goal, and "improve customer feedback loop"
+    matched `dba` inside "fee-DBA-ck". Claiming delivery of a goal the tool
+    never understood is the error that matters here -- a sponsor reads
+    "delivered: yes" against a driver nobody assessed.
+    """
+    # `text` has already had punctuation collapsed to spaces by _classify,
+    # so a hyphenated keyword is normalised the same way before matching.
+    needle = _PUNCT.sub(" ", keyword.casefold()).strip()
+    return re.search(r"(?<![0-9a-z])" + re.escape(needle) + r"(?![0-9a-z])", text) is not None
+
+
 def _classify(driver: str) -> str:
     text = _PUNCT.sub(" ", driver.casefold())
     for category, keywords in _TAXONOMY:
-        if any(keyword in text for keyword in keywords):
+        if any(_matches(keyword, text) for keyword in keywords):
             return category
     return UNCLASSIFIED
 

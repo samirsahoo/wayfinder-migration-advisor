@@ -66,9 +66,23 @@ class CurrentStack(BaseModel):
 
 
 class Scale(BaseModel):
-    daily_transactions: Optional[int] = None
-    peak_tps: Optional[int] = None
-    users: Optional[int] = None
+    """Declared volumes. All non-negative.
+
+    `ge=0` is not cosmetic. A sign typo on `peak_tps: 1800` used to validate
+    and then fail every `> 500` comparison in discovery and
+    cloud_architecture, so the load-test dependency risk and the read-replica
+    service both disappeared, readiness went *up*, the service split shrank,
+    and the cost tier could fall -- a materially different roadmap, with
+    nothing printed to say so. `daily_transactions: -999999999` classified as
+    data volume class S, the smallest.
+
+    Zero is allowed: a system with no recorded traffic yet is a real case, and
+    the agents treat a missing value and zero alike.
+    """
+
+    daily_transactions: Optional[int] = Field(default=None, ge=0)
+    peak_tps: Optional[int] = Field(default=None, ge=0)
+    users: Optional[int] = Field(default=None, ge=0)
 
 
 class Constraints(BaseModel):

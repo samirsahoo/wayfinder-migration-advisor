@@ -10,7 +10,8 @@ from __future__ import annotations
 import pytest
 
 from wayfinder.agents import cloud_architecture
-from wayfinder.models import Constraints, CurrentStack, DiscoveryFinding, MigrationPattern, Scale
+from wayfinder.llm import MockNarrator
+from wayfinder.models import Constraints, CurrentStack, DiscoveryFinding, MigrationPattern, Scale, SystemProfile
 
 PILLARS = [
     "Operational Excellence",
@@ -289,3 +290,41 @@ def test_the_headline_pattern_is_unchanged_by_component_assignment(make_profile,
     rec = cloud_architecture.run(p, _discovery(80), narrator)
     assert rec.migration_pattern is MigrationPattern.REPLATFORM
     assert rec.component_patterns[f"reference-system-ftp-adapter"] is MigrationPattern.RETIRE
+
+
+# --- review finding 11: the dual-cloud heuristic --------------------------
+
+
+def _cloud(residency: str, **kw):
+    from wayfinder.models import Constraints
+
+    p = SystemProfile(name="Ref System", constraints=Constraints(data_residency=residency), **kw)
+    return cloud_architecture.run(p, _discovery(80), MockNarrator()).target_cloud
+
+
+@pytest.mark.parametrize("residency", ["EU, UK", "EU, US, APAC", "EU + India", "EU/UK", "EU; UK"])
+def test_multiple_jurisdictions_select_a_dual_cloud_target(residency):
+    """Detection was `"+" in residency or " and " in residency`, so the
+    comma-separated form -- which is what both the skill's canonical example
+    and two shipped profiles use -- stayed single-cloud. The skill states
+    "multiple jurisdictions push toward a dual-cloud target" and then gives
+    `"EU, UK"` as its example, contradicting itself."""
+    assert "IBM Cloud" in _cloud(residency), f"{residency!r} should be dual-cloud"
+
+
+@pytest.mark.parametrize(
+    "residency",
+    [
+        "must stay in EU and be encrypted at rest",
+        "EU only, and audited annually",
+        "data must remain in India and never leave",
+    ],
+)
+def test_ordinary_prose_containing_and_does_not_buy_a_second_cloud(residency):
+    """One sentence of plain English used to select a second cloud provider."""
+    assert _cloud(residency) == "AWS", f"{residency!r} names one jurisdiction"
+
+
+@pytest.mark.parametrize("residency", ["EU", "India", "", "EU only"])
+def test_a_single_jurisdiction_stays_single_cloud(residency):
+    assert _cloud(residency) == "AWS"

@@ -103,6 +103,47 @@ def load_profile(path: Path) -> SystemProfile:
         raise ProfileError(f"{path} is not a valid SystemProfile -- {problems}") from None
 
 
+#: Replies accepted as an approval, and as a request for changes. Matching is
+#: against the whole reply, never a prefix.
+#:
+#: This was `raw.startswith("a")`, which read "abort" and "absolutely not" as
+#: approvals -- so a reviewer could refuse a roadmap and get a report saying
+#: `approved` with their own refusal recorded as the audit note. A gate that
+#: guesses at an ambiguous answer is not a gate. Anything unrecognised is asked
+#: again rather than resolved to a default, because both defaults are wrong:
+#: approving is unsafe, and silently recording "changes requested" puts a
+#: verdict the reviewer did not give into the audit trail.
+_APPROVE_REPLIES = frozenset({"a", "y", "approve", "approved", "approves", "yes", "ok", "okay"})
+_REJECT_REPLIES = frozenset(
+    {
+        "r",
+        "n",
+        "no",
+        "reject",
+        "rejected",
+        "rejects",
+        "changes",
+        "changes_requested",
+        "changes requested",
+        "request changes",
+    }
+)
+
+
+def _read_verdict() -> str:
+    """Ask until the reviewer gives a reply that is unambiguously one verdict."""
+    while True:
+        raw = console.input("[bold]approve / reject[/bold] > ").strip().lower()
+        if raw in _APPROVE_REPLIES:
+            return "approved"
+        if raw in _REJECT_REPLIES:
+            return "changes_requested"
+        console.print(
+            "[yellow]Not recognised. This gate does not guess: type "
+            "'approve' or 'reject' exactly.[/yellow]"
+        )
+
+
 def _prompt_for_decision(payload: dict) -> dict:
     console.print(Panel.fit(
         f"[bold]{escape(str(payload['system_name']))}[/bold]\n"
@@ -120,8 +161,7 @@ def _prompt_for_decision(payload: dict) -> dict:
         title="Governance gate -- human approval required",
         border_style="yellow",
     ))
-    raw = console.input("[bold]approve / reject[/bold] > ").strip().lower()
-    status = "approved" if raw.startswith("a") else "changes_requested"
+    status = _read_verdict()
 
     if status == "approved" and payload["critical_risks"]:
         # The graph refuses a blank note here, so asking for one is not a

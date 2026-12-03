@@ -2,13 +2,16 @@
 
 **An agentic AI advisor for cloud migration & digital transformation planning — with a human governance gate that isn't decorative.**
 
-Wayfinder takes a structured description of a legacy system and runs it through five specialized agents — orchestrated as a [LangGraph](https://github.com/langchain-ai/langgraph) state graph — to produce a migration roadmap: readiness score, target architecture, regulatory risk register, cost/effort sizing, and a phased plan. The graph then **pauses and waits for an explicit human approve/reject decision** before the report is finalized. Nothing ships without a named reviewer.
+Wayfinder takes a structured description of a legacy system and runs it through eight specialized agents — orchestrated as a [LangGraph](https://github.com/langchain-ai/langgraph) state graph — to produce a migration roadmap: readiness score, target architecture, regulatory risk register, cost/effort sizing, and a phased plan. The graph then **pauses and waits for an explicit human approve/reject decision** before the report is finalized. Nothing ships without a named reviewer.
 
 ```
 $ wayfinder run examples/legacy_trading_platform.yaml --auto-approve
 ──────────── Wayfinder — assessing Core Trading Ledger ────────────
   done discovery
   done architecture
+  done data_migration
+  done business_value
+  done operating_model
   done risk
   done cost
 
@@ -216,7 +219,7 @@ src/wayfinder/
 examples/                 three contrasting SystemProfile YAML files
 .claude/skills/           four Claude Code Agent Skills (see below)
 .github/workflows/        CI on Python 3.12 and 3.14
-tests/                    576 tests across 15 files, fully offline
+tests/                    686 tests across 15 files, fully offline
 ```
 
 ## Testing
@@ -226,7 +229,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-**576 tests, all offline** (`MockNarrator`, no network, under five seconds).
+**686 tests, all offline** (`MockNarrator`, no network, under five seconds).
 
 [`.github/workflows/tests.yml`](.github/workflows/tests.yml) is configured to run them on Python **3.12** — the declared floor — and **3.14**, then all three example profiles end to end, the piped interactive path, a rejection, and an unusable profile. Testing the declared floor is the point: an untested floor is a false claim.
 
@@ -234,22 +237,21 @@ Locally the suite has been verified on **3.14.2 only**, which is the one interpr
 
 | File | Tests | What it holds |
 |---|---:|---|
+| `test_data_migration.py` | 87 | End-of-support dates, volume classes, cutover mechanisms, reversibility |
+| `test_graph.py` | 72 | End-to-end runs, the interrupt, resume, escalation routing, checkpoint serde |
+| `test_cloud_architecture.py` | 63 | Pattern thresholds, service decomposition, per-component 6 R's, cloud selection |
 | `test_risk_compliance.py` | 63 | All 12 regulations, every alias, dedup, unscoped-compliance warning |
-| `test_data_migration.py` | 62 | End-of-support dates, volume classes, cutover mechanisms, reversibility |
-| `test_graph.py` | 56 | End-to-end runs, the interrupt, resume, escalation routing, checkpoint serde |
-| `test_cloud_architecture.py` | 51 | Pattern thresholds, service decomposition, per-component 6 R's |
-| `test_cli.py` | 48 | Every flag, every exit code, error paths, encoding and markup hazards |
+| `test_cli.py` | 58 | Every flag, every exit code, error paths, encoding and markup hazards |
+| `test_operating_model.py` | 50 | Squad sizing, topology triggers, on-call derivation |
 | `test_governance.py` | 46 | The gate's fail-closed contract: every invalid decision shape |
 | `test_report.py` | 46 | All nine sections, enum rendering, conditional lines |
+| `test_discovery.py` | 37 | Scoring, every signal, the clamp, duplicate channels, version suffixes |
 | `test_skills.py` | 37 | The four skills parse, and contradict neither the code nor each other |
-| `test_operating_model.py` | 33 | Squad sizing, topology triggers, on-call derivation |
 | `test_business_value.py` | 30 | Driver taxonomy, what each pattern does and does not deliver |
-
+| `test_examples.py` | 27 | **Golden tests**: every number quoted in this README, pinned |
+| `test_models.py` | 25 | Schema validation, bounds, and the controlled vocabularies |
 | `test_llm.py` | 23 | Narrator selection, the Anthropic path, graceful absence |
-| `test_examples.py` | 22 | **Golden tests**: every number quoted in this README, pinned |
 | `test_cost_roi.py` | 22 | Effort tiers, phase arithmetic, the clamped efficiency figure |
-| `test_discovery.py` | 20 | Scoring, every signal, the clamp |
-| `test_models.py` | 17 | Schema validation and the controlled vocabularies |
 
 `test_examples.py` is the one to read first. It pins the exact readiness scores, patterns, risk ids, severities, tiers and phase durations for all three example profiles — every figure quoted on this page — so a heuristic change that would silently alter the documented output fails the build instead.
 

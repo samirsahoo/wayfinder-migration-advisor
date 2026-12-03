@@ -169,10 +169,21 @@ def render_markdown(
             )
             w("")
         elif not data_migration.version_recognised:
-            w(
-                f"The declared data store (`{profile.current_stack.database}`) was not recognised, "
-                f"so its support status was **not assessed** -- confirm it manually."
-            )
+            declared = profile.current_stack.database or "(not declared)"
+            if data_migration.database_product == "unrecognised":
+                w(
+                    f"The declared data store (`{declared}`) was not recognised, so its "
+                    f"support status was **not assessed** -- confirm it manually."
+                )
+            else:
+                # A recognised product with no version: previously this printed
+                # nothing, so silence read as "checked, and fine".
+                w(
+                    f"`{declared}` identifies **{data_migration.database_product}** but "
+                    f"declares no version, so its support status was **not assessed**. "
+                    f"State the version (for example `{data_migration.database_product} 19c`) "
+                    f"to get a dated answer."
+                )
             w("")
         w(f"**Data volume class:** {data_migration.volume_class.value}  ")
         w(f"**Recommended mechanism:** `{data_migration.mechanism.value}`  ")

@@ -10,6 +10,8 @@ shared language most architecture functions already use.
 
 from __future__ import annotations
 
+import re
+
 import math
 from typing import Optional
 
@@ -70,16 +72,46 @@ def _skills_gap(profile: SystemProfile) -> list[str]:
     return gap
 
 
+#: Availability at or above which the rota must be staffed round the clock.
+_FOLLOW_THE_SUN_FROM = 99.9
+#: Availability at or above which the rota must extend beyond business hours.
+_EXTENDED_FROM = 99.5
+
+
+def _parse_availability(uptime_sla: Optional[str]) -> Optional[float]:
+    """The availability percentage named in a free-text SLA, if any."""
+    if not uptime_sla:
+        return None
+    match = re.search(r"(\d{1,3}(?:\.\d+)?)\s*%", uptime_sla)
+    if match is None:
+        match = re.search(r"(\d{2,3}(?:\.\d+)?)", uptime_sla)
+    if match is None:
+        return None
+    try:
+        value = float(match.group(1))
+    except ValueError:
+        return None
+    return value if 0 <= value <= 100 else None
+
+
 def _on_call_model(uptime_sla: Optional[str]) -> str:
     """An SLA the staffing model cannot support is a commitment that will be
     missed, so the rota it implies is stated rather than left to be discovered
-    after go-live."""
-    if not uptime_sla:
+    after go-live.
+
+    Compared numerically. Substring matching inverted the whole scale at the
+    top end: "100%" contains none of "99.9" or "99.5"-"99.8", so it fell
+    through to `business-hours` -- a *stricter* SLA receiving *weaker* cover
+    than 99.99%, in a report whose data-migration section simultaneously said
+    that same SLA "leaves no usable cutover window". Three agents disagreed
+    about 100% in one artifact.
+    """
+    availability = _parse_availability(uptime_sla)
+    if availability is None:
         return "business-hours"
-    digits = uptime_sla.replace("%", "").strip()
-    if "99.9" in digits:
+    if availability >= _FOLLOW_THE_SUN_FROM:
         return "follow-the-sun"
-    if "99.5" in digits or "99.6" in digits or "99.7" in digits or "99.8" in digits:
+    if availability >= _EXTENDED_FROM:
         return "extended"
     return "business-hours"
 

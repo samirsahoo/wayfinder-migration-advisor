@@ -154,13 +154,94 @@ def test_an_affirmative_reply_is_read_as_approval(monkeypatch, tmp_path, reply):
     assert "`approved`" in _read(out)
 
 
-@pytest.mark.parametrize("reply", ["r", "reject", "no", "changes_requested", ""])
+@pytest.mark.parametrize("reply", ["r", "reject", "no", "changes_requested"])
 def test_any_non_affirmative_reply_is_read_as_requesting_changes(monkeypatch, tmp_path, reply):
     """Fail closed: anything that is not clearly an approval must not approve."""
     out = tmp_path / "report.md"
     _answers(monkeypatch, reply, "a note")
     assert cli.main(["run", TRADING, "--out", str(out)]) == 0
     assert "`changes_requested`" in _read(out)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "abort",
+        "absolutely not",
+        "await the DR review",
+        "ask me later",
+        "a bad idea",
+        "against it",
+        "almost, but no",
+    ],
+)
+def test_a_reply_that_merely_starts_with_a_is_not_an_approval(
+    monkeypatch, tmp_path, reply
+):
+    """The gate used to read `raw.startswith("a")` as approval, so a reviewer who
+    typed "abort" got a report saying `approved` -- with their own refusal
+    recorded as the audit note.
+
+    The previous version of the test above claimed to pin this property while
+    being parametrized over five values curated to avoid every counterexample,
+    and its sibling pinned bare "a" as affirmative. Together they ratified the
+    bug. These are the counterexamples.
+    """
+    out = tmp_path / "report.md"
+    # The reply is re-prompted, so a recognised verdict follows it. If the
+    # prefix rule were still in place the first reply would decide, the extra
+    # answers would go unused, and the report would say `approved`.
+    _answers(monkeypatch, reply, "reject", "the reviewer's actual reason")
+    assert cli.main(["run", TRADING, "--out", str(out)]) == 0
+    body = _read(out)
+    assert "`approved`" not in body, f"{reply!r} must never approve"
+    assert "`changes_requested`" in body
+
+
+def test_an_unrecognised_reply_is_re_prompted_not_guessed(monkeypatch, tmp_path):
+    """Guessing at an ambiguous answer is how "abort" became an approval. Ask
+    again instead."""
+    out = tmp_path / "report.md"
+    _answers(monkeypatch, "maybe", "wat", "approve", "QSA signed off")
+    assert cli.main(["run", TRADING, "--out", str(out)]) == 0
+    body = _read(out)
+    assert "`approved`" in body and "QSA signed off" in body
+
+
+def test_an_empty_reply_is_re_prompted(monkeypatch, tmp_path):
+    """Previously an empty line silently became changes_requested. Pressing
+    enter is not a decision."""
+    out = tmp_path / "report.md"
+    _answers(monkeypatch, "", "reject", "not ready")
+    assert cli.main(["run", TRADING, "--out", str(out)]) == 0
+    assert "`changes_requested`" in _read(out)
+
+
+def test_the_reviewers_own_words_are_never_recorded_against_the_opposite_verdict(
+    monkeypatch, tmp_path
+):
+    """The exact shipped failure: `printf 'abort
+not ready, no DR plan
+'`
+    produced `approved -- not ready, no DR plan`."""
+    out = tmp_path / "report.md"
+    _answers(monkeypatch, "abort", "reject", "not ready, no DR plan")
+    assert cli.main(["run", TRADING, "--out", str(out)]) == 0
+    body = _read(out)
+    assert "`changes_requested`" in body
+    assert "not ready, no DR plan" in body
+
+
+def test_a_non_affirmative_reply_on_a_clean_profile_still_does_not_approve(
+    monkeypatch, tmp_path
+):
+    """On a profile with no CRITICAL risk no note is requested, so the wrong
+    verdict shipped completely silently."""
+    profile = _markup_profile(tmp_path, "Clean System")
+    out = tmp_path / "report.md"
+    _answers(monkeypatch, "abort", "reject", "no")
+    assert cli.main(["run", str(profile), "--out", str(out)]) == 0
+    assert "`approved`" not in _read(out)
 
 
 # --- error paths (Review Focus items 1, 2, 5, 6) --------------------------

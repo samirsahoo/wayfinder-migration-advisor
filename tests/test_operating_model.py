@@ -180,3 +180,42 @@ def test_topology_entries_are_unique(make_profile, narrator):
         make_profile, narrator, services=12, signals=["legacy language in use: COBOL"]
     ).topology
     assert len(topology) == len(set(topology))
+
+
+# --- review minor 1: the SLA scale was inverted at the top end ------------
+
+
+@pytest.mark.parametrize("sla", ["100%", "100", "99.999%", "99.99%", "99.95%", "99.9%"])
+def test_a_strict_sla_requires_round_the_clock_cover(sla):
+    """Substring matching made "100%" fall through to `business-hours`, so the
+    strictest possible SLA received the weakest cover -- weaker than 99.99% --
+    in a report whose section 7 simultaneously said that same SLA "leaves no
+    usable cutover window"."""
+    from wayfinder.agents.operating_model import _on_call_model
+
+    assert _on_call_model(sla) == "follow-the-sun", sla
+
+
+@pytest.mark.parametrize("sla", ["99.5%", "99.8%", "99.75%"])
+def test_a_middling_sla_requires_extended_cover(sla):
+    from wayfinder.agents.operating_model import _on_call_model
+
+    assert _on_call_model(sla) == "extended", sla
+
+
+@pytest.mark.parametrize("sla", ["99.0%", "98%", "95%", "90%", None, "", "best effort"])
+def test_a_relaxed_or_absent_sla_gets_business_hours(sla):
+    from wayfinder.agents.operating_model import _on_call_model
+
+    assert _on_call_model(sla) == "business-hours", sla
+
+
+def test_the_on_call_model_is_monotonic_in_the_sla():
+    """A stricter SLA must never produce weaker cover. The inverted scale is
+    exactly what a monotonicity check catches and a case list does not."""
+    from wayfinder.agents.operating_model import _on_call_model
+
+    rank = {"business-hours": 0, "extended": 1, "follow-the-sun": 2}
+    ladder = ["90%", "95%", "99.0%", "99.5%", "99.8%", "99.9%", "99.99%", "100%"]
+    ranks = [rank[_on_call_model(s)] for s in ladder]
+    assert ranks == sorted(ranks), dict(zip(ladder, ranks))

@@ -10,7 +10,8 @@ from __future__ import annotations
 import pytest
 
 from wayfinder.agents import data_migration
-from wayfinder.models import Constraints, CurrentStack, Scale
+from wayfinder.llm import MockNarrator
+from wayfinder.models import Constraints, CurrentStack, Scale, SystemProfile
 
 
 def _run(profile, narrator):
@@ -126,17 +127,14 @@ def test_an_undeclared_transaction_volume_classifies_as_small(make_profile, narr
     assert _run(p, narrator).volume_class.value == "S"
 
 
-@pytest.mark.parametrize("transactions", [-1, -5, -1_000_000])
-def test_a_negative_transaction_volume_does_not_raise(make_profile, narrator, transactions):
-    """Review Focus item 4: Scale has no lower bound, so a negative value
-    validates and reaches here. It must classify sanely rather than crash or
-    produce an XL plan."""
-    p = make_profile(scale=Scale(daily_transactions=transactions))
-    assert _run(p, narrator).volume_class.value == "S"
+def test_a_negative_transaction_volume_is_now_impossible():
+    """Previously this agent had to tolerate a negative volume because `Scale`
+    accepted one. The model now refuses it, so the defensive path is gone and
+    the invalid input is rejected where it enters, not absorbed downstream."""
+    from pydantic import ValidationError
 
-
-# --- mechanism choice -----------------------------------------------------
-
+    with pytest.raises(ValidationError):
+        Scale(daily_transactions=-5)
 
 def test_small_volume_and_a_permissive_window_uses_dump_and_restore(make_profile, narrator):
     p = make_profile(
@@ -290,3 +288,215 @@ def test_no_eol_entry_is_recorded_without_a_product_the_agent_can_match():
             f"{product} is in DATABASE_EOL but is not a canonical product name, "
             f"so the agent can never match it"
         )
+
+
+# --- review finding 4: a known product with no version is silent ----------
+
+
+def _report_for(database: str) -> str:
+    """Render section 7 for a profile declaring `database`."""
+    import uuid
+
+    from wayfinder.graph import Command, build_graph
+    from wayfinder.llm import MockNarrator
+    from wayfinder.models import SystemProfile
+    from wayfinder.report import render_markdown
+
+    profile = SystemProfile(
+        name="Ref System",
+        current_stack=CurrentStack(database=database, integration=["REST"]),
+        constraints=Constraints(regulatory=["SOX"]),
+    )
+    app = build_graph(narrator=MockNarrator())
+    config = {"configurable": {"thread_id": str(uuid.uuid4())}}
+    app.invoke({"profile": profile, "escalated": False}, config=config)
+    s = app.invoke(Command(resume={"status": "approved", "note": "n"}), config=config)
+    return render_markdown(
+        profile=profile,
+        discovery=s["discovery"],
+        architecture=s["architecture"],
+        risk=s["risk"],
+        cost=s["cost"],
+        report=s["report"],
+        data_migration=s["data_migration"],
+        business_value=s["business_value"],
+        operating_model=s["operating_model"],
+    )
+
+
+@pytest.mark.parametrize("database", ["Oracle", "PostgreSQL", "MySQL", "SQL Server"])
+def test_a_known_product_without_a_version_says_so_rather_than_nothing(database):
+    """The defect: `version_recognised` was set from the PRODUCT, so a known
+    product with no version fell through both report branches and printed
+    nothing about support status. A reader saw volume class and mechanism and
+    reasonably concluded support had been checked and was fine.
+
+    This is the exact silent-miss class the branch fixed for regulations --
+    `risk_compliance` says "an empty risk register and an unrecognised regime
+    must never look the same to a reader" -- reproduced in the data tier. Three
+    documents already promised this behaviour.
+    """
+    body = _report_for(database)
+    section = body.split("## 7. Data Migration")[1].split("## 8.")[0]
+    assert "not assessed" in section, f"{database}: section 7 is silent on support status"
+    assert database.split()[0] in section
+
+
+def test_a_fully_specified_version_still_gets_a_dated_verdict():
+    section = _report_for("Oracle Database 11g").split("## 7. Data Migration")[1]
+    assert "2020-12-31" in section
+    assert "not assessed" not in section.split("## 8.")[0]
+
+
+def test_a_recognised_product_with_a_version_but_no_eol_entry_is_not_flagged():
+    """"not flagged" and "not assessed" are different answers and must read
+    differently."""
+    section = _report_for("PostgreSQL 16").split("## 7. Data Migration")[1].split("## 8.")[0]
+    assert "past vendor end of support" not in section
+    assert "not assessed" not in section
+
+
+def test_an_unknown_product_is_reported_as_unassessed():
+    section = _report_for("Teradata").split("## 7. Data Migration")[1].split("## 8.")[0]
+    assert "not assessed" in section
+
+
+def test_version_recognised_is_false_when_only_the_product_matched():
+    """The field is named for the version; it was being set from the product."""
+    finding = data_migration.run(
+        SystemProfile(name="X", current_stack=CurrentStack(database="Oracle")),
+        MockNarrator(),
+    )
+    assert finding.database_product == "Oracle Database"
+    assert finding.version_recognised is False
+
+
+# --- review finding 3: reversible=False was unreachable -------------------
+#
+# `_choose_mechanism` routes every L/XL volume to CDC_REPLICATION before
+# DUMP_RESTORE is reachable, and `_assess_reversibility` returned False only
+# for (DUMP_RESTORE, XL). A 120-combination sweep produced zero irreversible
+# findings, so report.py's "Reversible: NO" block and the forward-fix warning
+# could never render -- while wayfinder-roadmap-review told a human reviewer to
+# check for exactly that line. The only tests that saw False called the private
+# helper with a pair run() cannot produce.
+
+
+def _finding(**kw):
+    profile = SystemProfile(
+        name="Ref System",
+        scale=Scale(daily_transactions=kw.pop("daily_transactions", 1000)),
+        constraints=Constraints(**kw),
+    )
+    return data_migration.run(profile, MockNarrator())
+
+
+def test_an_extra_large_dataset_in_a_narrow_window_is_not_reversible_via_run():
+    """Reachable from a real profile, not from a private-helper call."""
+    f = _finding(
+        daily_transactions=50_000_000,
+        change_window="monthly, weekends only",
+        uptime_sla="99.9%",
+    )
+    assert f.volume_class is data_migration.VolumeClass.XL
+    assert f.reversible is False
+
+
+def test_the_irreversible_warning_reaches_the_report():
+    """The block existed and could never render."""
+    body = _report_for("Oracle Database 19c")
+    assert "Reversible" in body
+    profile = SystemProfile(
+        name="Ref System",
+        current_stack=CurrentStack(database="Oracle Database 19c", integration=["REST"]),
+        scale=Scale(daily_transactions=50_000_000),
+        constraints=Constraints(
+            regulatory=["SOX"],
+            change_window="monthly, weekends only",
+            uptime_sla="99.9%",
+        ),
+    )
+    f = data_migration.run(profile, MockNarrator())
+    assert f.reversible is False
+    assert "forward-fix" in f.summary or "forward-fix" in " ".join([f.summary])
+
+
+def test_a_small_dataset_stays_reversible():
+    assert _finding(daily_transactions=1_000).reversible is True
+
+
+def test_a_large_dataset_with_a_permissive_window_stays_reversible():
+    """The fix must not declare everything irreversible, which would make the
+    warning as useless as never showing it."""
+    f = _finding(daily_transactions=5_000_000, change_window="any time, continuous deployment")
+    assert f.reversible is True
+
+
+def test_at_least_one_reachable_profile_produces_each_reversibility_verdict():
+    """The acceptance test for this finding: both verdicts reachable from run()."""
+    verdicts = {
+        _finding(daily_transactions=1_000).reversible,
+        _finding(
+            daily_transactions=50_000_000,
+            change_window="monthly, weekends only",
+            uptime_sla="99.9%",
+        ).reversible,
+    }
+    assert verdicts == {True, False}
+
+
+# --- review minor 2: an OS version read as the database version ----------
+
+
+@pytest.mark.parametrize(
+    "declared,expected",
+    [
+        ("Oracle Database 11g", ("Oracle Database", "11g")),
+        ("Oracle 12c", ("Oracle Database", "12c")),
+        ("SQL Server 2012", ("SQL Server", "2012")),
+        ("SQL Server 2014", ("SQL Server", "2014")),
+        ("PostgreSQL 16", ("PostgreSQL", "16")),
+        ("PostgreSQL 14.2", ("PostgreSQL", "14")),
+        ("PostgreSQL v14", ("PostgreSQL", "14")),
+        ("MySQL 5.7", ("MySQL", "5.7")),
+        ("Db2 11.5", ("Db2", "11.5")),
+    ],
+)
+def test_a_version_adjacent_to_the_product_is_read(declared, expected):
+    assert data_migration._identify_database(declared) == expected
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "SQL Server on Windows Server 2012",
+        "Oracle running on RHEL 8",
+        "PostgreSQL hosted on Ubuntu 22.04",
+        "SQL Server behind HAProxy 2019",
+    ],
+)
+def test_a_version_belonging_to_something_else_is_not_read_as_the_database(declared):
+    """The defect: `database: "SQL Server on Windows Server 2012"` reported
+    "SQL Server 2012 is past vendor end of support (ended 2022-07-12; support
+    dates verified 2026-12-03)". The OS version was read as the database
+    version and asserted as a dated fact. By this module's own standard a
+    false fact carrying a verification date is worse than silence, so an
+    unclear string now yields no version and the report says "not assessed".
+    """
+    product, version = data_migration._identify_database(declared)
+    assert product is not None, "the product should still be recognised"
+    assert version is None, f"{declared!r} should not yield a database version"
+
+
+def test_the_false_end_of_support_claim_is_gone():
+    f = data_migration.run(
+        SystemProfile(
+            name="X",
+            current_stack=CurrentStack(database="SQL Server on Windows Server 2012"),
+        ),
+        MockNarrator(),
+    )
+    assert f.database_product == "SQL Server"
+    assert f.end_of_support is False
+    assert f.end_of_support_date is None
+    assert f.version_recognised is False
