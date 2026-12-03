@@ -20,6 +20,7 @@ from pathlib import Path
 import yaml
 from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 
 from .errors import GovernanceError
@@ -104,13 +105,18 @@ def load_profile(path: Path) -> SystemProfile:
 
 def _prompt_for_decision(payload: dict) -> dict:
     console.print(Panel.fit(
-        f"[bold]{payload['system_name']}[/bold]\n"
+        f"[bold]{escape(str(payload['system_name']))}[/bold]\n"
         f"Readiness: {payload['readiness_score']}/100  |  "
-        f"Pattern: {payload['migration_pattern']}  |  "
-        f"Cost tier: {payload['cost_tier']}  |  "
+        f"Pattern: {escape(str(payload['migration_pattern']))}  |  "
+        f"Cost tier: {escape(str(payload['cost_tier']))}  |  "
         f"Escalated: {payload['escalated']}\n"
-        + (f"[red]Critical risks: {'; '.join(payload['critical_risks'])}[/red]\n" if payload["critical_risks"] else "")
-        + "\n" + payload["prompt"],
+        + (
+            f"[red]Critical risks: "
+            f"{escape('; '.join(payload['critical_risks']))}[/red]\n"
+            if payload["critical_risks"]
+            else ""
+        )
+        + "\n" + escape(str(payload["prompt"])),
         title="Governance gate -- human approval required",
         border_style="yellow",
     ))
@@ -141,14 +147,19 @@ def run_command(args: argparse.Namespace) -> int:
     try:
         profile = load_profile(Path(args.profile))
     except ProfileError as exc:
-        console.print(f"[red]error:[/red] {exc}")
+        console.print(f"[red]error:[/red] {escape(str(exc))}")
         return EXIT_BAD_PROFILE
 
     app = build_graph()
     thread_id = args.thread_id or str(uuid.uuid4())
     config = {"configurable": {"thread_id": thread_id}}
 
-    console.rule(f"[bold blue]Wayfinder[/bold blue] -- assessing {profile.name}")
+    # escape(): rich parses this string as markup, so a system name containing
+    # "[/]" raised MarkupError before the graph had even started. Every
+    # interpolation of profile-derived text below is escaped for the same
+    # reason -- escape() preserves the characters, it only stops them being
+    # read as tags.
+    console.rule(f"[bold blue]Wayfinder[/bold blue] -- assessing {escape(profile.name)}")
 
     state = app.invoke({"profile": profile, "escalated": False}, config=config)
 
@@ -187,7 +198,9 @@ def run_command(args: argparse.Namespace) -> int:
     try:
         final_state = app.invoke(Command(resume=decision), config=config)
     except GovernanceError as exc:
-        console.print(f"[red]governance gate refused the decision:[/red] {exc}")
+        console.print(
+            f"[red]governance gate refused the decision:[/red] {escape(str(exc))}"
+        )
         return EXIT_GOVERNANCE
     report = final_state["report"]
 
@@ -209,7 +222,10 @@ def run_command(args: argparse.Namespace) -> int:
         except OSError as exc:
             # The graph has already run by this point, so an unhandled error
             # here throws away all of the work.
-            console.print(f"[red]error:[/red] could not write the report to {args.out}: {exc}")
+            console.print(
+                f"[red]error:[/red] could not write the report to "
+                f"{escape(str(args.out))}: {escape(str(exc))}"
+            )
             return EXIT_BAD_PROFILE
         console.print(f"\n[bold green]Report written to {args.out}[/bold green]")
     else:

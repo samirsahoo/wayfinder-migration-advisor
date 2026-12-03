@@ -75,17 +75,24 @@ compliance scope was never established.
    means safety.
 
 3. **Prose in `business_drivers`.** Each driver is matched against a keyword
-   taxonomy (cost, time-to-market, resilience, compliance, scale, analytics,
-   talent). "Modernize the platform" classifies as nothing and lands in
+   taxonomy (`cost`, `time-to-market`, `resilience`, `compliance`,
+   `scalability`, `analytics`, `talent`). "Modernize the platform" classifies as nothing and lands in
    `unclassified_drivers`. Write the outcome, not the activity: "cut
    infrastructure cost by 30%", not "move to the cloud".
 
 ## Validating before you run
 
 ```bash
-wayfinder run path/to/profile.yaml --auto-approve --out /dev/null
+wayfinder run path/to/profile.yaml < /dev/null
 ```
 
-Exit 2 means the profile is unusable, and the message names the field. An
-empty file, a YAML list, or a top-level string all fail here rather than
-halfway through the analysis.
+- **Exit 2** — the profile is unusable, and the message names the field. An
+  empty file, a YAML list, or a top-level string all fail here rather than
+  halfway through the analysis.
+- **Exit 3** — the profile is valid. The run reached the governance gate and
+  stopped there for a human, which is the correct place for it to stop.
+
+Validate with no decision flag. **Do not** validate with `--auto-approve`: on a
+profile carrying a CRITICAL risk that writes an approval into a report, and
+approving on a human's behalf is the one thing the `wayfinder-run-assessment`
+skill forbids.

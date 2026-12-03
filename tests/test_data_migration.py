@@ -251,3 +251,42 @@ def test_an_out_of_support_database_is_named_in_the_prose(make_profile, narrator
     p = make_profile(current_stack=CurrentStack(database="Oracle 11g"))
     finding = _run(p, narrator)
     assert "Oracle" in finding.summary
+
+
+def test_every_eol_date_is_a_valid_past_or_future_iso_date():
+    """Named by the `wayfinder-extend-regulations` skill as the test to re-run
+    after adding an entry, so it has to exist and has to mean something.
+
+    A malformed or impossible date would otherwise reach the report as a
+    confident claim about a vendor's support lifecycle.
+    """
+    from datetime import date
+
+    for product, versions in data_migration.DATABASE_EOL.items():
+        assert versions, f"{product} has an empty version map"
+        for version, raw in versions.items():
+            parsed = date.fromisoformat(raw)  # raises on a malformed date
+            assert date(2000, 1, 1) < parsed < date(2040, 1, 1), f"{product} {version}: {raw}"
+            assert raw == parsed.isoformat(), f"{product} {version} is not canonical ISO"
+
+
+def test_the_verification_date_is_a_valid_date_not_in_the_future():
+    """`EOL_VERIFIED_ON` is printed in every report as the date the table was
+    checked. A future date would claim a verification that has not happened."""
+    from datetime import date
+
+    verified = date.fromisoformat(data_migration.EOL_VERIFIED_ON)
+    assert verified <= date.today(), f"{data_migration.EOL_VERIFIED_ON} is in the future"
+
+
+def test_no_eol_entry_is_recorded_without_a_product_the_agent_can_match():
+    """An entry under a product name `_resolve_product` never returns is dead
+    data that silently never fires."""
+    from wayfinder.agents.data_migration import _PRODUCTS
+
+    canonical_names = {product for product, _keyword, _pattern in _PRODUCTS}
+    for product in data_migration.DATABASE_EOL:
+        assert product in canonical_names, (
+            f"{product} is in DATABASE_EOL but is not a canonical product name, "
+            f"so the agent can never match it"
+        )

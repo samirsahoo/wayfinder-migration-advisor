@@ -297,3 +297,92 @@ def test_exit_codes_are_distinct_per_failure_class():
         3,
         4,
     }
+
+
+# --- rich markup in user-controlled fields (Review Focus 6, part 2) -------
+#
+# `markup=False` on the report print closed only half of this. Four other calls
+# interpolate profile text into a markup-parsed string: the `console.rule`
+# banner, the governance Panel's system name, its critical-risk join, and the
+# error prints. The first version of these tests put `[/]` in `description` and
+# `business_drivers`, neither of which reaches those calls -- so they passed
+# while `name: "Tag [/] Test"` still crashed before the gate.
+
+
+def _markup_profile(tmp_path, name: str, **extra) -> Path:
+    body = (
+        f'name: "{name}"\n'
+        "current_stack:\n  integration: ['REST']\n  deployment: cloud_kubernetes\n"
+        "constraints:\n  regulatory: ['SOX']\n"
+    )
+    for k, v in extra.items():
+        body += f"{k}: {v}\n"
+    p = tmp_path / "markup.yaml"
+    p.write_text(body, encoding="utf-8")
+    return p
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Tag [/] Test",
+        "Ledger [bold] Core",
+        "Core [not-a-style] Ledger",
+        "Payments [/bold] Hub",
+        "Trading [red]Desk",
+    ],
+)
+def test_markup_in_the_system_name_does_not_crash_the_banner(tmp_path, capsys, name):
+    """`console.rule(f"... assessing {profile.name}")` parses the name as rich
+    markup, so this crashed with MarkupError before the graph even ran."""
+    profile = _markup_profile(tmp_path, name)
+    out = tmp_path / "r.md"
+    assert cli.main(["run", str(profile), "--auto-approve", "--out", str(out)]) == 0
+    assert name in out.read_text(encoding="utf-8")
+
+
+def test_markup_in_the_system_name_does_not_crash_the_governance_panel(
+    tmp_path, monkeypatch
+):
+    """The interactive path renders the name again inside Panel.fit."""
+    profile = _markup_profile(tmp_path, "Gate [/] Test")
+    out = tmp_path / "r.md"
+    _answers(monkeypatch, "approve")
+    assert cli.main(["run", str(profile), "--out", str(out)]) == 0
+    assert "Gate [/] Test" in out.read_text(encoding="utf-8")
+
+
+def test_markup_in_a_critical_risk_description_does_not_crash_the_panel(
+    tmp_path, monkeypatch, capsys
+):
+    """The panel joins critical-risk descriptions into a [red]...[/red] span.
+    Risk text is built from the profile, so it is user-influenced."""
+    profile = tmp_path / "crit.yaml"
+    profile.write_text(
+        'name: "Crit [/] System"\n'
+        "current_stack:\n  integration: ['REST']\n  deployment: cloud_kubernetes\n"
+        "constraints:\n  regulatory: ['PCI DSS']\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "r.md"
+    _answers(monkeypatch, "approve", "a real reviewer note")
+    assert cli.main(["run", str(profile), "--out", str(out)]) == 0
+    assert "`approved`" in out.read_text(encoding="utf-8")
+
+
+def test_markup_in_a_profile_path_does_not_crash_the_error_print(tmp_path, capsys):
+    """`console.print(f"[red]error:[/red] {exc}")` interpolates the path, which
+    the user controls."""
+    # "/" cannot appear in a Windows filename, so use the bracket pair alone.
+    bad = tmp_path / "has [bold] brackets.yaml"
+    bad.write_text("", encoding="utf-8")
+    assert cli.main(["run", str(bad)]) == 2
+    assert "Traceback" not in capsys.readouterr().out
+
+
+def test_the_name_is_still_readable_in_the_banner(tmp_path, capsys):
+    """Escaping must not swallow the name: a fix that strips the brackets would
+    pass every test above while quietly corrupting output."""
+    profile = _markup_profile(tmp_path, "Plain Ledger")
+    cli.main(["run", str(profile), "--auto-approve"])
+    assert "Plain Ledger" in capsys.readouterr().out

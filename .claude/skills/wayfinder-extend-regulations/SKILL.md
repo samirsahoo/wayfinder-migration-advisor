@@ -69,7 +69,10 @@ When you add an entry:
 
 ```bash
 .venv/Scripts/python.exe -m pytest
-wayfinder run examples/legacy_trading_platform.yaml --auto-approve
+# No decision flag: exit 3 means the graph ran and stopped at the gate, which
+# is all you need to see. Do not reach for --auto-approve here -- see the
+# wayfinder-run-assessment skill.
+wayfinder run examples/legacy_trading_platform.yaml < /dev/null
 ```
 
 The example goldens in `tests/test_examples.py` pin exact risk ids, severities

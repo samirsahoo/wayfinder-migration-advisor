@@ -159,3 +159,80 @@ def test_the_review_skill_names_the_real_report_sections():
     text = (SKILLS_DIR / "wayfinder-roadmap-review" / "SKILL.md").read_text(encoding="utf-8")
     for section in ("Data Migration", "Business Value", "Operating Model"):
         assert section in text
+
+
+# --- the skills must not contradict each other or the CLI's real behaviour --
+#
+# These exist because the first version of these skills described a workflow
+# the CLI does not have (a cross-process "resume", which MemorySaver cannot do)
+# and gave two skills contradictory advice about `--auto-approve`.
+
+
+def test_the_assessment_skill_does_not_claim_a_cross_process_resume():
+    """`MemorySaver` is in-process: a second `wayfinder run` re-runs the graph,
+    it does not resume the paused one. A skill that says "resume" teaches an
+    agent to tell the human something false about what just happened."""
+    text = _run_assessment_text().lower()
+    assert "not a resume" in text or "second run, not a resume" in text
+    assert "in-process" in text
+    assert "deterministic" in text, "must explain why re-running is safe"
+
+
+def test_the_assessment_skill_presents_exit_three_as_expected_not_as_an_error():
+    """Framing exit 3 as an obstacle is what invites the --auto-approve
+    workaround the same skill forbids."""
+    text = _run_assessment_text().lower()
+    assert "not a failure" in text or "expected, not an error" in text
+
+
+def test_no_skill_tells_an_agent_to_validate_with_auto_approve():
+    """A `--auto-approve` validation step in one skill silently overrides the
+    primary rule of another."""
+    for path in SKILLS_DIR.glob("*/SKILL.md"):
+        if path.parent.name == "wayfinder-run-assessment":
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip().startswith("wayfinder run") and "--auto-approve" in line:
+                pytest.fail(f"{path.parent.name} suggests --auto-approve: {line.strip()}")
+
+
+def test_the_skills_agree_that_ci_uses_auto_approve_on_critical_profiles():
+    """The earlier wording said `--auto-approve` was "only for a profile with
+    no CRITICAL risk", which this repo's own CI and README contradict. A rule
+    an agent can see is false is a rule it will discount entirely."""
+    text = _run_assessment_text().lower()
+    assert "ci uses it on every example" in text or "ci smoke-test flag" in text
+
+
+def test_the_profile_skill_names_the_real_taxonomy_categories():
+    from wayfinder.agents.business_value import _TAXONOMY
+
+    text = (SKILLS_DIR / "wayfinder-profile-authoring" / "SKILL.md").read_text(encoding="utf-8")
+    for category, _keywords in _TAXONOMY:
+        assert f"`{category}`" in text, f"taxonomy category {category!r} is not documented"
+
+
+def test_the_regulation_skill_names_a_test_that_exists():
+    """It tells an agent to re-run a named test after editing the EOL table.
+    That test did not exist when the skill was written."""
+    import re
+
+    text = (SKILLS_DIR / "wayfinder-extend-regulations" / "SKILL.md").read_text(encoding="utf-8")
+    suite = "\n".join(
+        p.read_text(encoding="utf-8") for p in Path(__file__).parent.glob("test_*.py")
+    )
+    named = re.findall(r"`(test_[a-z0-9_]+)`", text)
+    assert named, "the skill names no test"
+    for test_name in named:
+        assert f"def {test_name}(" in suite, f"{test_name} is named by the skill but does not exist"
+
+
+def test_every_file_path_named_in_a_skill_exists():
+    """A skill that sends an agent to a path that does not exist wastes the
+    agent's turn and teaches it the docs are unreliable."""
+    import re
+
+    root = Path(__file__).parent.parent
+    for path in SKILLS_DIR.glob("*/SKILL.md"):
+        for ref in re.findall(r"`((?:src|tests|examples)/[\w/.\[\]-]+)`", path.read_text(encoding="utf-8")):
+            assert (root / ref).exists(), f"{path.parent.name} points at missing {ref}"

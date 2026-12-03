@@ -175,7 +175,7 @@ A `critical` finding routes the graph through the escalation node and makes a re
 
 ## Claude Code skills
 
-Four [Agent Skills](https://docs.claude.com/en/docs/claude-code/skills) in [`.claude/skills/`](.claude/skills/), for working on and with this repo:
+Four Claude Code Agent Skills in [`.claude/skills/`](.claude/skills/), for working on and with this repo:
 
 | Skill | Use it when |
 |---|---|
@@ -216,7 +216,7 @@ src/wayfinder/
 examples/                 three contrasting SystemProfile YAML files
 .claude/skills/           four Claude Code Agent Skills (see below)
 .github/workflows/        CI on Python 3.12 and 3.14
-tests/                    557 tests across 15 files, fully offline
+tests/                    576 tests across 15 files, fully offline
 ```
 
 ## Testing
@@ -226,20 +226,21 @@ pip install -e ".[dev]"
 pytest
 ```
 
-**557 tests, all offline** (`MockNarrator`, no network, under five seconds). CI runs them on Python 3.12 — the declared floor — and 3.14, then runs all three example profiles end to end, because an untested floor is a false claim and a README that documents a failing command is worse than one that documents nothing.
+**576 tests, all offline** (`MockNarrator`, no network, under five seconds). CI runs them on Python 3.12 — the declared floor — and 3.14, then runs all three example profiles end to end, because an untested floor is a false claim and a README that documents a failing command is worse than one that documents nothing.
 
 | File | Tests | What it holds |
 |---|---:|---|
 | `test_risk_compliance.py` | 63 | All 12 regulations, every alias, dedup, unscoped-compliance warning |
-| `test_data_migration.py` | 59 | End-of-support dates, volume classes, cutover mechanisms, reversibility |
+| `test_data_migration.py` | 62 | End-of-support dates, volume classes, cutover mechanisms, reversibility |
 | `test_graph.py` | 56 | End-to-end runs, the interrupt, resume, escalation routing, checkpoint serde |
 | `test_cloud_architecture.py` | 51 | Pattern thresholds, service decomposition, per-component 6 R's |
+| `test_cli.py` | 48 | Every flag, every exit code, error paths, encoding and markup hazards |
 | `test_governance.py` | 46 | The gate's fail-closed contract: every invalid decision shape |
 | `test_report.py` | 46 | All nine sections, enum rendering, conditional lines |
-| `test_cli.py` | 39 | Every flag, every exit code, error paths, encoding and markup hazards |
+| `test_skills.py` | 37 | The four skills parse, and contradict neither the code nor each other |
 | `test_operating_model.py` | 33 | Squad sizing, topology triggers, on-call derivation |
 | `test_business_value.py` | 30 | Driver taxonomy, what each pattern does and does not deliver |
-| `test_skills.py` | 30 | The four skills parse, and do not contradict the code they describe |
+
 | `test_llm.py` | 23 | Narrator selection, the Anthropic path, graceful absence |
 | `test_examples.py` | 22 | **Golden tests**: every number quoted in this README, pinned |
 | `test_cost_roi.py` | 22 | Effort tiers, phase arithmetic, the clamped efficiency figure |
