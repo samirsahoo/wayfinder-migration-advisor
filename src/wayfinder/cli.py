@@ -18,12 +18,23 @@ import uuid
 from pathlib import Path
 
 import yaml
+from pydantic import ValidationError
 from rich.console import Console
 from rich.panel import Panel
 
+from .errors import GovernanceError
 from .graph import Command, build_graph
 from .models import SystemProfile
 from .report import render_markdown
+
+#: Exit codes, distinct per failure class so a CI job can tell a bad profile
+#: from a missing TTY from a rejected governance decision. A completed run is 0
+#: whether the reviewer approved or requested changes: requesting changes is a
+#: successful run with a negative verdict, not an error.
+EXIT_OK = 0
+EXIT_BAD_PROFILE = 2
+EXIT_NO_TTY = 3
+EXIT_GOVERNANCE = 4
 
 console = Console()
 
@@ -32,9 +43,63 @@ console = Console()
 AUTO_APPROVAL_NOTE = "auto-approved in non-interactive mode; CRITICAL risk acknowledged"
 
 
+def _make_stdout_resilient() -> None:
+    """Stop an unencodable character from destroying a finished report.
+
+    A default Windows console is cp1252. A system name containing, say, a rupee
+    sign cannot be encoded in it, and rich resolves ``sys.stdout`` at write
+    time, so printing the report would raise ``UnicodeEncodeError`` *after* the
+    entire graph has run -- losing all the work over one glyph.
+
+    Switching the error handler to "replace" degrades those characters to a
+    placeholder on the terminal only. ``--out`` always writes UTF-8, so the
+    report itself keeps full fidelity.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(errors="replace")
+        except (ValueError, OSError):  # pragma: no cover - stream not reconfigurable
+            pass
+
+
+class ProfileError(Exception):
+    """A profile that cannot be loaded, with a message meant for a human."""
+
+
 def load_profile(path: Path) -> SystemProfile:
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return SystemProfile.model_validate(data)
+    """Load and validate a SystemProfile, raising ProfileError with a readable
+    message rather than letting a YAML or pydantic traceback reach the user."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise ProfileError(f"no such profile file: {path}") from None
+    except OSError as exc:
+        raise ProfileError(f"could not read {path}: {exc}") from None
+
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ProfileError(f"{path} is not valid YAML: {exc}") from None
+
+    if data is None:
+        raise ProfileError(f"{path} is empty -- expected a SystemProfile mapping")
+    if not isinstance(data, dict):
+        raise ProfileError(
+            f"{path} must contain a YAML mapping of profile fields, "
+            f"got {type(data).__name__}"
+        )
+
+    try:
+        return SystemProfile.model_validate(data)
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(p) for p in e['loc']) or '(root)'}: {e['msg']}"
+            for e in exc.errors()
+        )
+        raise ProfileError(f"{path} is not a valid SystemProfile -- {problems}") from None
 
 
 def _prompt_for_decision(payload: dict) -> dict:
@@ -72,7 +137,13 @@ def _prompt_for_decision(payload: dict) -> dict:
 
 
 def run_command(args: argparse.Namespace) -> int:
-    profile = load_profile(Path(args.profile))
+    _make_stdout_resilient()
+    try:
+        profile = load_profile(Path(args.profile))
+    except ProfileError as exc:
+        console.print(f"[red]error:[/red] {exc}")
+        return EXIT_BAD_PROFILE
+
     app = build_graph()
     thread_id = args.thread_id or str(uuid.uuid4())
     config = {"configurable": {"thread_id": thread_id}}
@@ -95,7 +166,7 @@ def run_command(args: argparse.Namespace) -> int:
 
     if "__interrupt__" not in state:
         console.print("[red]Graph finished without reaching the governance gate -- unexpected.[/red]")
-        return 1
+        return EXIT_GOVERNANCE
 
     if args.auto_approve or args.approve_note:
         decision = {"status": "approved", "note": args.approve_note or AUTO_APPROVAL_NOTE}
@@ -103,9 +174,21 @@ def run_command(args: argparse.Namespace) -> int:
         decision = {"status": "changes_requested", "note": args.reject}
     else:
         payload = state["__interrupt__"][0].value
-        decision = _prompt_for_decision(payload)
+        try:
+            decision = _prompt_for_decision(payload)
+        except (EOFError, KeyboardInterrupt):
+            console.print(
+                "\n[red]error:[/red] the governance gate needs an interactive terminal. "
+                "Pass --auto-approve, --approve-note NOTE or --reject NOTE for "
+                "non-interactive use."
+            )
+            return EXIT_NO_TTY
 
-    final_state = app.invoke(Command(resume=decision), config=config)
+    try:
+        final_state = app.invoke(Command(resume=decision), config=config)
+    except GovernanceError as exc:
+        console.print(f"[red]governance gate refused the decision:[/red] {exc}")
+        return EXIT_GOVERNANCE
     report = final_state["report"]
 
     markdown = render_markdown(
@@ -121,13 +204,23 @@ def run_command(args: argparse.Namespace) -> int:
     )
 
     if args.out:
-        Path(args.out).write_text(markdown, encoding="utf-8")
+        try:
+            Path(args.out).write_text(markdown, encoding="utf-8")
+        except OSError as exc:
+            # The graph has already run by this point, so an unhandled error
+            # here throws away all of the work.
+            console.print(f"[red]error:[/red] could not write the report to {args.out}: {exc}")
+            return EXIT_BAD_PROFILE
         console.print(f"\n[bold green]Report written to {args.out}[/bold green]")
     else:
         console.print()
-        console.print(markdown)
+        # markup=False: the report is Markdown, not rich markup. Risk
+        # descriptions carry tags like [PCI DSS] and [CRITICAL]; rich would
+        # strip a tag matching a style name and raise MarkupError on one like
+        # [/]. highlight=False stops rich recolouring report text.
+        console.print(markdown, markup=False, highlight=False)
 
-    return 0
+    return EXIT_OK
 
 
 def build_parser() -> argparse.ArgumentParser:

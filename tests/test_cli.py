@@ -161,3 +161,139 @@ def test_any_non_affirmative_reply_is_read_as_requesting_changes(monkeypatch, tm
     _answers(monkeypatch, reply, "a note")
     assert cli.main(["run", TRADING, "--out", str(out)]) == 0
     assert "`changes_requested`" in _read(out)
+
+
+# --- error paths (Review Focus items 1, 2, 5, 6) --------------------------
+
+
+def test_a_missing_profile_file_exits_two_with_a_message(capsys, tmp_path):
+    rc = cli.main(["run", str(tmp_path / "nope.yaml")])
+    assert rc == 2
+    err = capsys.readouterr()
+    assert "nope.yaml" in (err.out + err.err)
+    assert "Traceback" not in (err.out + err.err)
+
+
+@pytest.mark.parametrize(
+    "content,label",
+    [
+        ("", "empty-file"),
+        ("- a\n- b\n", "yaml-list"),
+        ("just a string\n", "yaml-scalar"),
+        ("name: [unclosed\n", "malformed-yaml"),
+        ("description: no name field\n", "missing-required-name"),
+        ("name: 123\nscale: not-a-mapping\n", "wrong-field-type"),
+    ],
+)
+def test_an_unusable_profile_exits_two_without_a_traceback(capsys, tmp_path, content, label):
+    """Review Focus item 1. An empty file makes yaml.safe_load return None and
+    model_validate(None) raise; a user expects a readable error, not a stack
+    trace from the middle of pydantic."""
+    bad = tmp_path / f"{label}.yaml"
+    bad.write_text(content, encoding="utf-8")
+    rc = cli.main(["run", str(bad)])
+    assert rc == 2, label
+    assert "Traceback" not in capsys.readouterr().out
+
+
+def test_out_pointing_at_a_directory_exits_two(capsys, tmp_path):
+    """Review Focus item 5. The write happens after the whole graph has run, so
+    an unhandled error here loses all the work."""
+    target = tmp_path / "a_directory"
+    target.mkdir()
+    rc = cli.main(["run", RETAIL, "--auto-approve", "--out", str(target)])
+    assert rc == 2
+    assert "Traceback" not in capsys.readouterr().out
+
+
+def test_out_in_a_nonexistent_directory_exits_two(capsys, tmp_path):
+    rc = cli.main(
+        ["run", RETAIL, "--auto-approve", "--out", str(tmp_path / "no" / "such" / "r.md")]
+    )
+    assert rc == 2
+    assert "Traceback" not in capsys.readouterr().out
+
+
+def test_a_non_ascii_system_name_survives_a_cp1252_console(tmp_path, monkeypatch):
+    """Review Focus item 2. A default Windows console is cp1252, and rich
+    resolves sys.stdout at print time, so a name it cannot encode would raise
+    UnicodeEncodeError after the whole graph has run.
+
+    The rupee sign is used deliberately: it genuinely fails cp1252, whereas
+    accented Latin characters and em dashes encode fine and would prove nothing.
+    """
+    import io
+
+    profile = tmp_path / "unicode.yaml"
+    profile.write_text(
+        "name: ₹ Payments Core\n"
+        "current_stack:\n  integration: ['REST']\n  deployment: cloud_kubernetes\n"
+        "constraints:\n  regulatory: ['SOX']\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "report.md"
+    monkeypatch.setattr(
+        "sys.stdout", io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+    )
+    assert cli.main(["run", str(profile), "--auto-approve", "--out", str(out)]) == 0
+    assert "₹" in out.read_text(encoding="utf-8")
+
+
+def test_report_text_containing_rich_markup_does_not_crash(tmp_path, capsys):
+    """Review Focus item 6. console.print parses [...] as rich markup, so a
+    profile whose text contains '[/]' raised MarkupError after the full graph
+    had run. Risk descriptions already carry [PCI DSS] and [CRITICAL] tags that
+    survived only by luck."""
+    profile = tmp_path / "markup.yaml"
+    profile.write_text(
+        "name: Tag Test\n"
+        "description: 'contains [/] and [bold] and [not-a-style] markup'\n"
+        "current_stack:\n  integration: ['REST']\n  deployment: cloud_kubernetes\n"
+        "constraints:\n  regulatory: ['SOX']\n"
+        "business_drivers: ['cut cost [/] now']\n",
+        encoding="utf-8",
+    )
+    assert cli.main(["run", str(profile), "--auto-approve"]) == 0
+    assert "Migration & Transformation Roadmap" in capsys.readouterr().out
+
+
+def test_bracketed_tags_in_the_report_are_not_stripped(tmp_path, capsys):
+    """The risk register's [PCI DSS] prefixes must reach the reader intact; if
+    rich consumed them the severity tags would silently vanish."""
+    cli.main(["run", TRADING, "--auto-approve"])
+    out = capsys.readouterr().out
+    assert "[PCI DSS]" in out
+    assert "[CRITICAL]" in out
+
+
+# --- gate failures --------------------------------------------------------
+
+
+def test_no_tty_at_the_interactive_gate_exits_three(monkeypatch, capsys):
+    """A CI job that forgets --auto-approve should get a clear exit code, not a
+    stack trace from console.input."""
+    def _raise(*a, **k):
+        raise EOFError()
+
+    monkeypatch.setattr(cli.console, "input", _raise)
+    rc = cli.main(["run", RETAIL])
+    assert rc == 3
+    assert "Traceback" not in capsys.readouterr().out
+
+
+def test_a_governance_error_exits_four(monkeypatch, capsys):
+    """Reachable if a caller supplies an invalid decision; the exit code has to
+    distinguish a rejected decision from a bad profile."""
+    monkeypatch.setattr(cli, "AUTO_APPROVAL_NOTE", "   ")
+    rc = cli.main(["run", TRADING, "--auto-approve"])
+    assert rc == 4
+    assert "Traceback" not in capsys.readouterr().out
+
+
+def test_exit_codes_are_distinct_per_failure_class():
+    assert {cli.EXIT_OK, cli.EXIT_BAD_PROFILE, cli.EXIT_NO_TTY, cli.EXIT_GOVERNANCE} == {
+        0,
+        2,
+        3,
+        4,
+    }
