@@ -93,6 +93,12 @@ class SystemProfile(BaseModel):
 
 class DiscoveryFinding(BaseModel):
     readiness_score: int = Field(ge=0, le=100)
+    #: The score before clamping. A system can compute far below the floor, and
+    #: without this a clamped 5 and a genuine 5 are indistinguishable -- so a
+    #: reader cannot tell how far below the floor the system really is, and the
+    #: score silently stops discriminating.
+    raw_score: int = 0
+    score_floored: bool = False
     complexity_signals: list[str]
     dependency_risks: list[str]
     summary: str
@@ -217,3 +223,6 @@ class AdvisoryReport(BaseModel):
     phases: list[MigrationPhase]
     top_risks: list[RiskFinding]
     governance: GovernanceDecision
+    #: Whether the run took the escalation path. graph.py's escalation_node
+    #: claimed this "shows up in the final report"; there was no field for it.
+    escalated: bool = False

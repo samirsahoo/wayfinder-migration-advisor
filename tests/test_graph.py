@@ -441,3 +441,92 @@ def test_governance_decision_rejects_a_status_outside_the_vocabulary():
 
     with pytest.raises(ValidationError):
         GovernanceDecision(status="rubber-stamped")
+
+
+# --- the three new agents in the graph ------------------------------------
+
+
+def test_the_new_agents_contribute_findings_to_the_final_state(run_graph, make_profile):
+    final_state = run_graph(make_profile(), APPROVE)
+    for key in ("data_migration", "business_value", "operating_model"):
+        assert key in final_state, f"{key} missing from the final state"
+
+
+def test_the_new_findings_survive_the_governance_interrupt(run_graph, make_profile):
+    """They are produced before the gate, so they have to round-trip through
+    the checkpointer like every other finding."""
+    from wayfinder.models import (
+        BusinessValueFinding,
+        DataMigrationFinding,
+        OperatingModelFinding,
+    )
+
+    s = run_graph(make_profile(), APPROVE)
+    assert isinstance(s["data_migration"], DataMigrationFinding)
+    assert isinstance(s["business_value"], BusinessValueFinding)
+    assert isinstance(s["operating_model"], OperatingModelFinding)
+
+
+def test_business_value_sees_the_architecture_decision(run_graph, make_profile):
+    """It must run after architecture: its whole job is checking the drivers
+    against the chosen pattern."""
+    profile = make_profile(
+        business_drivers=["reduce time-to-market for new products"],
+        current_stack=CurrentStack(
+            languages=["COBOL"], deployment="on_prem", integration=["FTP", "CORBA", "SOAP", "MQ Series"]
+        ),
+    )
+    s = run_graph(profile, APPROVE)
+    # This stack scores 22/100 with no end-of-life FRAMEWORK signal, so the
+    # headline pattern is rehost -- which is exactly the motivating case: a
+    # cadence goal that the recommended pattern cannot deliver.
+    assert s["architecture"].migration_pattern.value == "rehost"
+    assert s["business_value"].assessments
+    assert s["business_value"].unmet_drivers == [
+        "reduce time-to-market for new products"
+    ], "a rehost against a time-to-market driver must be reported as unmet"
+
+
+def test_operating_model_sees_both_discovery_and_architecture(run_graph, make_profile):
+    profile = make_profile(
+        current_stack=CurrentStack(languages=["COBOL"], integration=["REST"])
+    )
+    s = run_graph(profile, APPROVE)
+    assert "enabling" in s["operating_model"].topology
+    assert s["operating_model"].squad_count >= 1
+
+
+def test_escalation_is_still_a_conditional_edge_after_the_new_nodes(run_graph, make_profile):
+    """The new nodes must not have displaced the escalation routing."""
+    critical = run_graph(make_profile(constraints=Constraints(regulatory=["PCI DSS"])), APPROVE)
+    clean = run_graph(make_profile(constraints=Constraints(regulatory=["SOX"])), APPROVE)
+    assert critical["escalated"] is True
+    assert clean["escalated"] is False
+
+
+def test_governance_is_still_the_last_node(run_graph, make_profile):
+    s = run_graph(make_profile(), APPROVE)
+    assert "report" in s
+    assert "__interrupt__" not in s
+
+
+def test_escalation_reaches_the_report(run_graph, make_profile):
+    """graph.py's escalation_node says the fact 'shows up in the final report'.
+    AdvisoryReport had no field for it and render_markdown ignored it."""
+    escalated = run_graph(make_profile(constraints=Constraints(regulatory=["PCI DSS"])), APPROVE)
+    clean = run_graph(make_profile(constraints=Constraints(regulatory=["SOX"])), APPROVE)
+    assert escalated["report"].escalated is True
+    assert clean["report"].escalated is False
+
+
+def test_the_raw_score_and_floor_flag_are_recorded(run_graph, make_profile, trading_profile):
+    """A clamped 5 and a genuine 5 are indistinguishable in the report without
+    this, so a reader cannot tell how far below the floor a system really is."""
+    clean = run_graph(make_profile(), APPROVE)
+    assert clean["discovery"].raw_score == 100
+    assert clean["discovery"].score_floored is False
+
+    trading = run_graph(trading_profile, APPROVE)
+    assert trading["discovery"].readiness_score == 5
+    assert trading["discovery"].raw_score == -14
+    assert trading["discovery"].score_floored is True

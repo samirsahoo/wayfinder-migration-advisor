@@ -81,7 +81,15 @@ def run_command(args: argparse.Namespace) -> int:
 
     state = app.invoke({"profile": profile, "escalated": False}, config=config)
 
-    for label in ("discovery", "architecture", "risk", "cost"):
+    for label in (
+        "discovery",
+        "architecture",
+        "data_migration",
+        "business_value",
+        "operating_model",
+        "risk",
+        "cost",
+    ):
         if label in state:
             console.print(f"  [green]done[/green] {label}")
 
@@ -107,6 +115,9 @@ def run_command(args: argparse.Namespace) -> int:
         risk=final_state["risk"],
         cost=final_state["cost"],
         report=report,
+        data_migration=final_state.get("data_migration"),
+        business_value=final_state.get("business_value"),
+        operating_model=final_state.get("operating_model"),
     )
 
     if args.out:

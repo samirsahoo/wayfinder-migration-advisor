@@ -26,7 +26,16 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from .errors import GovernanceError
-from .agents import cloud_architecture, cost_roi, discovery as discovery_agent, governance, risk_compliance
+from .agents import (
+    business_value,
+    cloud_architecture,
+    cost_roi,
+    data_migration,
+    discovery as discovery_agent,
+    governance,
+    operating_model,
+    risk_compliance,
+)
 from .llm import Narrator, get_narrator
 from .models import (
     AdvisoryReport,
@@ -96,6 +105,9 @@ class GraphState(TypedDict, total=False):
     profile: SystemProfile
     discovery: DiscoveryFinding
     architecture: ArchitectureRecommendation
+    data_migration: DataMigrationFinding
+    business_value: BusinessValueFinding
+    operating_model: OperatingModelFinding
     risk: RiskComplianceFinding
     cost: CostRoiFinding
     escalated: bool
@@ -110,6 +122,23 @@ def _make_nodes(narrator: Narrator):
     def architecture_node(state: GraphState) -> dict:
         rec = cloud_architecture.run(state["profile"], state["discovery"], narrator)
         return {"architecture": rec}
+
+    def data_migration_node(state: GraphState) -> dict:
+        return {"data_migration": data_migration.run(state["profile"], narrator)}
+
+    def business_value_node(state: GraphState) -> dict:
+        return {
+            "business_value": business_value.run(
+                state["profile"], state["architecture"], narrator
+            )
+        }
+
+    def operating_model_node(state: GraphState) -> dict:
+        return {
+            "operating_model": operating_model.run(
+                state["profile"], state["discovery"], state["architecture"], narrator
+            )
+        }
 
     def risk_node(state: GraphState) -> dict:
         finding = risk_compliance.run(state["profile"], narrator)
@@ -144,10 +173,21 @@ def _make_nodes(narrator: Narrator):
             risk=state["risk"],
             cost=state["cost"],
             human_decision=human_decision,
+            escalated=state.get("escalated", False),
         )
         return {"report": report}
 
-    return discovery_node, architecture_node, risk_node, escalation_node, cost_node, governance_node
+    return {
+        "discovery": discovery_node,
+        "architecture": architecture_node,
+        "data_migration": data_migration_node,
+        "business_value": business_value_node,
+        "operating_model": operating_model_node,
+        "risk": risk_node,
+        "escalation": escalation_node,
+        "cost": cost_node,
+        "governance": governance_node,
+    }
 
 
 def _validate_decision(decision, risk: RiskComplianceFinding) -> GovernanceDecision:
@@ -208,19 +248,23 @@ def _route_after_risk(state: GraphState) -> str:
 
 def build_graph(narrator: Optional[Narrator] = None):
     narrator = narrator or get_narrator()
-    discovery_node, architecture_node, risk_node, escalation_node, cost_node, governance_node = _make_nodes(narrator)
+    nodes = _make_nodes(narrator)
 
     graph = StateGraph(GraphState)
-    graph.add_node("discovery", discovery_node)
-    graph.add_node("architecture", architecture_node)
-    graph.add_node("risk", risk_node)
-    graph.add_node("escalation", escalation_node)
-    graph.add_node("cost", cost_node)
-    graph.add_node("governance", governance_node)
+    for name, fn in nodes.items():
+        graph.add_node(name, fn)
 
+    # The three agents added in Stage A slot between `architecture` and `risk`:
+    # data_migration needs only the profile, while business_value and
+    # operating_model both need the architecture decision. The one piece of real
+    # control flow is unchanged: escalation remains a conditional edge off
+    # `risk`, and governance remains last.
     graph.add_edge(START, "discovery")
     graph.add_edge("discovery", "architecture")
-    graph.add_edge("architecture", "risk")
+    graph.add_edge("architecture", "data_migration")
+    graph.add_edge("data_migration", "business_value")
+    graph.add_edge("business_value", "operating_model")
+    graph.add_edge("operating_model", "risk")
     graph.add_conditional_edges("risk", _route_after_risk, {"escalation": "escalation", "cost": "cost"})
     graph.add_edge("escalation", "cost")
     graph.add_edge("cost", "governance")

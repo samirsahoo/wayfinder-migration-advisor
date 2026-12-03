@@ -61,7 +61,9 @@ def run(profile: SystemProfile, narrator: Narrator) -> DiscoveryFinding:
     score -= 12 * len(signals)
     score -= 6 * len(risks)
     score -= 5 if not profile.constraints.regulatory else 0  # unscoped compliance = unknown risk
+    raw_score = score
     score = max(5, min(100, score))
+    score_floored = raw_score < score
 
     brief = "\n".join(
         [f"- readiness score computed at {score}/100"]
@@ -72,6 +74,8 @@ def run(profile: SystemProfile, narrator: Narrator) -> DiscoveryFinding:
 
     return DiscoveryFinding(
         readiness_score=score,
+        raw_score=raw_score,
+        score_floored=score_floored,
         complexity_signals=signals,
         dependency_risks=risks,
         summary=summary,

@@ -98,6 +98,7 @@ def run(
     risk: RiskComplianceFinding,
     cost: CostRoiFinding,
     human_decision: GovernanceDecision,
+    escalated: bool = False,
 ) -> AdvisoryReport:
     top_risks = sorted(
         risk.risks,
@@ -111,4 +112,5 @@ def run(
         phases=build_phases(architecture, cost),
         top_risks=top_risks,
         governance=human_decision,
+        escalated=escalated,
     )
