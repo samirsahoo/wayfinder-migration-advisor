@@ -1,6 +1,7 @@
 ---
 name: wayfinder-profile-authoring
-description: Use when writing or correcting a Wayfinder SystemProfile YAML file that describes a legacy system for migration assessment. Covers every accepted field, which values the heuristics actually read, and the declarations whose absence quietly changes the result.
+description: Use when writing or correcting a cloud migration profile, the SystemProfile YAML file that describes a legacy system to the Wayfinder CLI. Covers every accepted field, which values the heuristics actually read, and the declarations whose absence quietly changes the result.
+license: MIT
 ---
 
 # Authoring a Wayfinder SystemProfile
@@ -81,6 +82,13 @@ compliance scope was never established.
    infrastructure cost by 30%", not "move to the cloud".
 
 ## Validating before you run
+
+Needs Python 3.12 or later and the `wayfinder` CLI. If `wayfinder --help` fails,
+ask the user before installing it, preferably into a virtual environment:
+
+```bash
+pip install "git+https://github.com/samirsahoo/wayfinder-migration-advisor.git"
+```
 
 ```bash
 wayfinder run path/to/profile.yaml < /dev/null
