@@ -1,6 +1,7 @@
 ---
 name: wayfinder-run-assessment
-description: Use when running a Wayfinder migration assessment on a SystemProfile YAML file and relaying the result, including taking a human reviewer's decision at the governance gate. Covers the CLI flags, the exit codes, and the one rule that matters -- the agent never decides the gate.
+description: Use when running a cloud migration assessment with the Wayfinder CLI on a SystemProfile YAML file and relaying the result, including taking a human reviewer's decision at the governance gate. Covers the CLI flags, the exit codes, and the one rule that matters -- the agent never decides the gate.
+license: MIT
 ---
 
 # Running a Wayfinder assessment
@@ -55,6 +56,18 @@ satisfy by itself is decoration. The entire value of the pause is that a human
 saw the CRITICAL finding before the roadmap was blessed. An agent that approves
 on the human's behalf has not sped the process up; it has removed the only
 control in it, and left an artifact claiming a review that never happened.
+
+## Install
+
+Needs Python 3.12 or later and the `wayfinder` CLI. If `wayfinder --help` fails,
+ask the user before installing it, preferably into a virtual environment:
+
+```bash
+pip install "git+https://github.com/samirsahoo/wayfinder-migration-advisor.git"
+```
+
+The `examples/` profiles used below ship with the repository, not with the
+installed package. Clone it to run them, or pass your own profile's path.
 
 ## Commands
 
